@@ -2,6 +2,8 @@
  *   envreload-probe.exe set NAME VALUE   HKCU\Environment, then the broadcast
  *   envreload-probe.exe setx NAME VALUE  the same as REG_EXPAND_SZ
  *   envreload-probe.exe del NAME         removed, then the broadcast
+ *   envreload-probe.exe mset NAME VALUE  the machine's environment (HKLM), no broadcast:
+ *                                        as an elevated installer's change arrives (8108)
  *   envreload-probe.exe ceb              CreateEnvironmentBlock for this process's
  *                                        token: its USERNAME, USERPROFILE, TEMP
  *   envreload-probe.exe get NAME         prints "NAME=<value in the shell's
@@ -80,6 +82,14 @@ int wmain(int argc, WCHAR **argv)
         RegSetValueExW(k, argv[2], 0, wcscmp(argv[1], L"setx") ? REG_SZ : REG_EXPAND_SZ, (const BYTE *)argv[3], (wcslen(argv[3]) + 1) * sizeof(WCHAR));
         RegCloseKey(k);
         broadcast();
+        return 0;
+    }
+    if (argc >= 4 && !wcscmp(argv[1], L"mset"))
+    {
+        if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Control\\Session Manager\\Environment",
+                            0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)) { printf("hklm denied\n"); return 1; }
+        RegSetValueExW(k, argv[2], 0, REG_SZ, (const BYTE *)argv[3], (wcslen(argv[3]) + 1) * sizeof(WCHAR));
+        RegCloseKey(k);
         return 0;
     }
     if (argc >= 3 && !wcscmp(argv[1], L"del"))

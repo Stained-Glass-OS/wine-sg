@@ -9,6 +9,9 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/envreload-gate.sh
 # Mutation: -DSG_MUTANT_NO_ENV_RELOAD (the shell keeps its old environment).
+# wine-sg 8108: a change to the machine's environment reaches the shell with no broadcast (an
+# elevated installer's broadcast does not reach the user's desktop); mutation
+# -DSG_MUTANT_NO_MACHINE_ENV_WATCH (programs/explorer/systray.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -24,7 +27,7 @@ unset WAYLAND_DISPLAY
 
 T=$(mktemp -d /var/tmp/sg-envreload.XXXXXX); XP=
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" WINESERVER
-trap '"$WINESERVER" -k 2>/dev/null; [ -n "$XP" ] && kill "$XP" 2>/dev/null; [ -n "${SG_KEEP:-}" ] || rm -rf "$T"' EXIT INT TERM
+trap '"$WINESERVER" -k 2>/dev/null; sg_kill_prefix "$WINEPREFIX"; [ -n "$XP" ] && kill "$XP" 2>/dev/null; [ -n "${SG_KEEP:-}" ] || rm -rf "$T"' EXIT INT TERM
 TMPDIR=/var/tmp "$MINGW" -O2 -municode -o "$T/envprobe.exe" "$HERE/envreload-probe.c" -luserenv -ladvapi32 -lntdll || { fail "probe did not build"; exit 1; }
 Xvfb -displayfd 3 -screen 0 1024x700x24 -nolisten tcp 3>"$T/display" >/dev/null 2>&1 & XP=$!
 i=0; while [ ! -s "$T/display" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -72,4 +75,7 @@ case "$(p get TEMP)" in *%*) fail "after a broadcast the shell hands out TEMP un
 p del SG_ENV_GATE >/dev/null; sleep 1
 [ "$(p get SG_ENV_GATE)" = "SG_ENV_GATE=(none)" ] && pass "and one removed goes" || fail "after removing: $(p get SG_ENV_GATE)"
 [ "$(p get SG_SESSION_ONLY)" = "SG_SESSION_ONLY=kept" ] && pass "the session's own variables stay" || fail "session variable: $(p get SG_SESSION_ONLY)"
+p mset SG_ENV_MACHINE fromhklm >/dev/null; sleep 3
+[ "$(p get SG_ENV_MACHINE)" = "SG_ENV_MACHINE=fromhklm" ] && pass "a change to the machine's environment reaches the shell without a broadcast (8108)" \
+    || fail "machine variable: $(p get SG_ENV_MACHINE)"
 exit $RC
