@@ -11,8 +11,10 @@
 #   boot; still installed, uninstalls (entry gone), installs a second; $SG_USER2 cannot write
 #   $SG_USER1's UserData.
 #   WINE=... WINESERVER=... test/msiperuser-gate.sh
-# The per-user package's file type goes to the user's classes (9264).
-# Mutants: server SG_MUTANT_USERDATA_READONLY, msi SG_MUTANT_MSI_NO_USER_ARP, SG_MUTANT_MSI_USER_CLASSES_MACHINE.
+# The per-user package's file type goes to the user's classes (9264), and so does its Registry table's
+# HKEY_CLASSES_ROOT value (8550: Python 3.13's Tcl/Tk package, "Edit with IDLE", rolled back with 1627).
+# Mutants: server SG_MUTANT_USERDATA_READONLY, msi SG_MUTANT_MSI_NO_USER_ARP, SG_MUTANT_MSI_USER_CLASSES_MACHINE,
+# SG_MUTANT_MSI_REG_HKCR_MACHINE.
 # Needs passwordless sudo, wixl and the accounts of usersessions-gate.sh; exit 77 otherwise.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -41,6 +43,8 @@ cleanup() {
     set +e
     as "$SG_SYSTEM" "$WINESERVER" -k 2>/dev/null
     sleep 1
+    # anything of the prefix's still running, whoever's it is (-k kills nothing once the server is gone)
+    sudo -n sh -c 'for p in /proc/[0-9]*; do { tr "\0" "\n" < $p/environ; } 2>/dev/null | grep -qx "WINEPREFIX=$1" && kill -9 ${p#/proc/}; done; true' sh "$PFX"
     [ -n "${KEEP:-}" ] || sudo -n rm -rf "$W"
 }
 trap cleanup EXIT
@@ -48,9 +52,9 @@ trap cleanup EXIT
 G1=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B51 G2=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B61
 C1="{$G1}" C2="{$G2}"
 (cd "$W" && echo hello > hello.txt &&
- wixl -D Code="$G1" -D N=1 -D Upgrade=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B52 -D Comp=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B53 \
+ wixl -D Code="$G1" -D N=1 -D Upgrade=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B52 -D Comp=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B53 -D Comp2=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B54 \
      -o pu1.msi "$HERE/msiperuser.wxs" 2>/dev/null &&
- wixl -D Code="$G2" -D N=2 -D Upgrade=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B62 -D Comp=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B63 \
+ wixl -D Code="$G2" -D N=2 -D Upgrade=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B62 -D Comp=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B63 -D Comp2=7A1E5C3B-1F2D-4E6A-9B8C-0D1E2F3A4B64 \
      -o pu2.msi "$HERE/msiperuser.wxs" 2>/dev/null) || { echo "FAIL  the test packages did not build"; exit 1; }
 # pu1 also registers a file type (an extension, its ProgId and verb; 9264): wixl writes no such tables,
 # msibuild (msitools) adds them and the standard Register/Unregister actions
@@ -115,6 +119,12 @@ if [ $CLASSES = 1 ]; then
         || fail "file type: HKCU '$(printf '%s' "$hku" | tr '\n' ' ')' verb '$(printf '%s' "$hkuv" | tr '\n' ' ')' HKLM rc $hklm"
 fi
 
+hkr=$(as "$SG_USER1" timeout -s KILL 120 "$WINE" reg query 'HKCU\Software\Classes\SgPerUserReg1\shell\editsg' /v MUIVerb 2>/dev/null | tr -d '\r')
+as "$SG_USER1" timeout -s KILL 120 "$WINE" reg query 'HKLM\Software\Classes\SgPerUserReg1' >/dev/null 2>&1; hkrm=$?
+{ printf '%s' "$hkr" | grep -q 'Edit with SG' && [ $hkrm != 0 ]; } \
+    && pass "...its Registry table's HKEY_CLASSES_ROOT value is in the user's classes, not the machine's (8550)" \
+    || fail "HKCR registry value: HKCU '$(printf '%s' "$hkr" | tr '\n' ' ')' HKLM rc $hkrm"
+
 # --- after a restart: its registration reloaded without descriptors
 restart
 out=$(run "$SG_USER1" 'C:\probe.exe' "$C1")
@@ -128,6 +138,8 @@ if [ $CLASSES = 1 ]; then
     as "$SG_USER1" timeout -s KILL 120 "$WINE" reg query 'HKCU\Software\Classes\.sgpu1' >/dev/null 2>&1 \
         && fail "...its file type stayed in the user's classes" || pass "...and its file type is gone from the user's classes"
 fi
+as "$SG_USER1" timeout -s KILL 120 "$WINE" reg query 'HKCU\Software\Classes\SgPerUserReg1\shell\editsg' >/dev/null 2>&1 \
+    && fail "...its HKEY_CLASSES_ROOT value stayed in the user's classes" || pass "...and its HKEY_CLASSES_ROOT value is gone (8550)"
 rc=$(msi "$SG_USER1" /i 'C:\pu2.msi')
 out=$(run "$SG_USER1" 'C:\probe.exe' "$C2")
 { [ "$rc" = 0 ] && [ "$(v "$out" STATE)" = 5 ]; } && pass "...and installs another per-user package (msiexec $rc)" \
