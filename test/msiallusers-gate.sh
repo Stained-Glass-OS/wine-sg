@@ -8,6 +8,7 @@
 # itself again with "runas") and the shortcuts go to the All Users Start
 # menu. A perMachine test package (test/msiallusers.wxs, built with wixl) is
 # installed with basic UI (/qb): in silent mode msiexec never asks (9002).
+# Its AppDataFolder file stays in the person's Roaming folder (8151).
 #
 #   WINE=/opt/wine-sg/bin/wine test/msiallusers-gate.sh
 set -u
@@ -38,6 +39,13 @@ if [ -f "$C/ProgramData/Microsoft/Windows/Start Menu/Programs/SGAllUsers/Hello.l
     echo "PASS  its shortcut is in the All Users Start menu"
 else
     echo "FAIL  no shortcut in the All Users Start menu: $(find "$C" -name 'Hello.lnk' 2>/dev/null)"; rc=1
+fi
+# 8151: AppDataFolder is the person's Roaming folder for all users' packages too, as Windows
+# Installer has it (Node.js's MSI put npm's folder in ProgramData). Mutant SG_MUTANT_MSI_APPDATA_COMMON.
+if [ -f "$C/users/$(id -un)/AppData/Roaming/SGAllUsers/roam.txt" ]; then
+    echo "PASS  its AppDataFolder file is in the person's AppData\\Roaming"
+else
+    echo "FAIL  its AppDataFolder file is not in the person's Roaming folder: $(find "$C" -name roam.txt 2>/dev/null)"; rc=1
 fi
 [ $rc = 0 ] && { echo "RESULT: PASS"; exit 0; }
 echo "RESULT: FAIL"; exit 1
