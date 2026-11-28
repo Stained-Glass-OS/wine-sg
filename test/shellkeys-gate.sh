@@ -47,6 +47,9 @@ cp "$T/vdesk-probe.exe" "$T/control-probe.exe" "$T/fglock-probe.exe" "$WINEPREFI
 cp "$T/control-probe.exe" "$WINEPREFIX/drive_c/wtprobe.exe"
 cp "$T/control-probe.exe" "$WINEPREFIX/drive_c/emojiprobe.exe"
 cp "$T/control-probe.exe" "$WINEPREFIX/drive_c/emojisemi.exe"
+cp "$T/control-probe.exe" "$WINEPREFIX/drive_c/clipprobe.exe"
+# clipboard history (9023): Win+V runs sg-clipboard.exe /toggle
+"$WINE" reg add 'HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\sg-clipboard.exe' /ve /d 'C:\clipprobe.exe' /f >/dev/null 2>&1
 # the terminal (0133): a stand-in registered as wt.exe
 "$WINE" reg add 'HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\wt.exe' /ve /d 'C:\wtprobe.exe' /f >/dev/null 2>&1
 # voice typing: a stand-in for sg-dictate.exe that records how it was started
@@ -130,6 +133,7 @@ K super+h; sleep 1
 K super+period; sleep 1
 "$WINE" reg add 'HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\sg-emoji.exe' /ve /d 'C:\emojisemi.exe' /f >/dev/null 2>&1
 K super+semicolon; sleep 1
+K super+v; sleep 1
 K super+i; sleep 1
 # the person's pointer rests over File Explorer: the menu's key still goes to the menu, the
 # foreground's, not to the window under the pointer (wine-sg 9115)
@@ -201,6 +205,8 @@ grep -qi 'emojiprobe.* /toggle' "$WINEPREFIX/drive_c/standin.log" 2>/dev/null &&
     || fail "Win+.: $(grep -i emoji "$WINEPREFIX/drive_c/standin.log" 2>/dev/null)"
 grep -qi 'emojisemi.* /toggle' "$WINEPREFIX/drive_c/standin.log" 2>/dev/null && pass "Win+; opens it too" \
     || fail "Win+;: $(grep -i emoji "$WINEPREFIX/drive_c/standin.log" 2>/dev/null)"
+grep -qi 'clipprobe.* /toggle' "$WINEPREFIX/drive_c/standin.log" 2>/dev/null && pass "Win+V opens clipboard history (sg-clipboard.exe /toggle)" \
+    || fail "Win+V: $(grep -i clip "$WINEPREFIX/drive_c/standin.log" 2>/dev/null)"
 
 grep -q 'settings "\{0,1\}ms-settings:' "$WINEPREFIX/drive_c/standin.log" 2>/dev/null && pass "Win+I opens Settings (ms-settings:)" \
     || fail "Win+I: $(cat "$WINEPREFIX/drive_c/standin.log" 2>/dev/null)"
