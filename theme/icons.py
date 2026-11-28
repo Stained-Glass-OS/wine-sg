@@ -400,6 +400,27 @@ def warning_icon(size):
             f'<circle cx="50" cy="75" r="{r:.2f}" fill="{WARN_INK}"/>')
 
 
+def chevron_button(size, up=False, dark=False):
+    """comdlg32's expand and collapse buttons (icons 577-580, as Windows numbers them: Rufus's
+    "Show advanced drive properties" loads them, wine-sg 9308): a round button with a chevron,
+    for a light background and for a dark one"""
+    sw = px(size, stroke_px(size))
+    ring, fill, mark = ("#9A9A9A", "#3A3A3A", "#E8E8E8") if dark else ("#A6A6A6", "#FFFFFF", "#404040")
+    cw = px(size, 1.6 if size <= 20 else (2.0 if size <= 32 else size / 16.0))
+    y0, y1 = (58, 40) if up else (42, 60)
+    return (f'<circle cx="50" cy="50" r="{46 - sw / 2:.2f}" fill="{fill}" stroke="{ring}" stroke-width="{sw:.2f}"/>'
+            f'<path d="M29 {y0} L50 {y1} L71 {y0}" fill="none" stroke="{mark}" stroke-width="{cw:.2f}" '
+            f'stroke-linecap="round" stroke-linejoin="round"/>')
+
+
+CHEVRON_ICONS = {
+    "dlls/comdlg32/chevron_down.svg": lambda s: chevron_button(s),
+    "dlls/comdlg32/chevron_up.svg": lambda s: chevron_button(s, up=True),
+    "dlls/comdlg32/chevron_down_dark.svg": lambda s: chevron_button(s, dark=True),
+    "dlls/comdlg32/chevron_up_dark.svg": lambda s: chevron_button(s, up=True, dark=True),
+}
+
+
 MSGBOX_ICONS = {
     "dlls/user32/resources/oic_hand.svg": error_icon,
     "dlls/user32/resources/oic_bang.svg": warning_icon,
@@ -438,6 +459,7 @@ ICONS = {
     "dlls/user32/resources/oic_winlogo.svg": winlogo,
     "dlls/user32/resources/oic_sample.svg": application,
     **MSGBOX_ICONS,
+    **CHEVRON_ICONS,
 }
 
 # ---- the file dialogs' toolbar strip (comctl32 IDB_VIEW_SMALL/LARGE) ----
