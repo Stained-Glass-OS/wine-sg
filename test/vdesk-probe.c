@@ -26,6 +26,7 @@
  *   vdesk-probe rect TITLE         rect=l,t,r,b zoomed= iconic=
  *   vdesk-probe workarea           work=l,t,r,b
  *   vdesk-probe find CLASS [TITLE] whether such a window exists (and is visible)
+ *   vdesk-probe settingchange AREA broadcasts WM_SETTINGCHANGE AREA, as Settings does (test/vdfilter-gate.sh)
  *   vdesk-probe pager              the taskbar's pager and Task View button:
  *                                  pager=l,t,r,b taskview=l,t,r,b (screen)
  *
@@ -219,6 +220,15 @@ int main( int argc, char **argv )
         StringFromGUID2( &id, str, 40 );
         hr3 = (*(VdmVtbl **)vdm)->MoveWindowToDesktop( vdm, hwnd, &id );
         printf( "on_current=%d hr=%#lx id=%ls hr=%#lx move_other=%#lx\n", on, hr, str, hr2, hr3 );
+        return 0;
+    }
+    if (argc == 3 && !strcmp( argv[1], "settingchange" ))
+    {
+        WCHAR area[64];
+        DWORD_PTR res;
+        MultiByteToWideChar( CP_ACP, 0, argv[2], -1, area, 64 );
+        SendMessageTimeoutW( HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)area, SMTO_ABORTIFHUNG, 5000, &res );
+        printf( "sent\n" );
         return 0;
     }
     if (argc == 2 && !strcmp( argv[1], "taskbar" ))
