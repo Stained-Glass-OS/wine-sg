@@ -1,0 +1,307 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] winepulse, mmdevapi: WASAPI exclusive mode (9715)
+
+Windows lets a program take an output exclusively by default ("Allow
+applications to take exclusive control of this device"): foobar2000's and
+MusicBee's WASAPI output and others ask IsFormatSupported(EXCLUSIVE) for
+the file's own format, then Initialize exclusively, event driven with a
+buffer of one period that they fill whole at each event. While one
+program has the device, another's exclusive or shared Initialize on it
+fails with AUDCLNT_E_DEVICE_IN_USE, in any process. Wine refused
+exclusive mode (AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED in winepulse, and
+AUDCLNT_E_DEVICE_IN_USE for every event-driven exclusive stream in
+mmdevapi), so those programs fell back or failed.
+
+winepulse takes exclusive streams in the formats a sound card plays as
+they are (integer PCM of 16, 24 or 32 bits, 24 in 32, 32-bit float; the
+device's own channels; the usual rates), others are
+AUDCLNT_E_UNSUPPORTED_FORMAT, as IsFormatSupported says too. The sound
+server's stream of an exclusive client carries wine.audioclient.exclusive,
+and a new stream looks at the device's streams first: one held
+exclusively is AUDCLNT_E_DEVICE_IN_USE. An exclusive stream stays on its
+device. mmdevapi lets event-driven exclusive streams through: their
+buffer is one period, and the driver's timer hands a period to the server
+and signals at every period, so the whole buffer is free at each event.
+The sound server still mixes other (Linux) programs beside it.
+
+Gate: test/exclusive-gate.sh.
+---
+--- a/dlls/winepulse.drv/pulse.c
++++ b/dlls/winepulse.drv/pulse.c
+@@ -1426,6 +1426,159 @@
+     return S_OK;
+ }
+ 
++/* Stained Glass OS (wine-sg 9715): exclusive mode, as Windows allows it by default
++ * ("Allow applications to take exclusive control of this device"). A program asks
++ * the device for its own format (IsFormatSupported, then Initialize with
++ * AUDCLNT_SHAREMODE_EXCLUSIVE); the formats a device takes so are the ones a sound
++ * card plays as they are: integer PCM of 16, 24 or 32 bits (24 in 32 too) or
++ * 32-bit float, the device's own channels, the usual sample rates. While one
++ * program has a device exclusively, another's exclusive or shared stream on it
++ * fails with AUDCLNT_E_DEVICE_IN_USE, as on Windows, across processes: the sound
++ * server's stream of an exclusive client is marked (EXCLUSIVE_PROP), and a new
++ * stream looks at the device's streams first. The sound server still mixes other
++ * (Linux) programs' sound beside it -- the desktop's sounds keep working. */
++#define EXCLUSIVE_PROP "wine.audioclient.exclusive"
++
++static const PhysDevice *find_phys_device(EDataFlow flow, const char *pulse_name)
++{
++    struct list *list = (flow == eRender) ? &g_phys_speakers : &g_phys_sources;
++    PhysDevice *dev;
++
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (!strcmp(dev->pulse_name, pulse_name)) return dev;
++    return NULL;
++}
++
++static BOOL exclusive_rate_ok(DWORD rate)
++{
++    static const DWORD rates[] = { 8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000,
++                                   176400, 192000, 352800, 384000 };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(rates); i++)
++        if (rates[i] == rate) return TRUE;
++    return FALSE;
++}
++
++/* S_OK if the device plays (or records) fmt as it is, else AUDCLNT_E_UNSUPPORTED_FORMAT */
++static HRESULT exclusive_format_ok(EDataFlow flow, const char *pulse_name, const WAVEFORMATEX *fmt)
++{
++    const WAVEFORMATEXTENSIBLE *fmtex = (const WAVEFORMATEXTENSIBLE *)fmt;
++    const PhysDevice *dev = find_phys_device(flow, pulse_name);
++    UINT channels = dev ? dev->fmt.Format.nChannels : 2;
++    BOOL is_float, is_pcm;
++    WORD valid;
++
++#ifdef SG_MUTANT_PULSE_EXCLUSIVE_ANY_FORMAT
++    return S_OK;
++#endif
++    if (fmt->wFormatTag == WAVE_FORMAT_EXTENSIBLE)
++    {
++        is_float = IsEqualGUID(&fmtex->SubFormat, &KSDATAFORMAT_SUBTYPE_IEEE_FLOAT);
++        is_pcm = IsEqualGUID(&fmtex->SubFormat, &KSDATAFORMAT_SUBTYPE_PCM);
++        valid = fmtex->Samples.wValidBitsPerSample;
++        if (dev && fmtex->dwChannelMask && fmt->nChannels == channels &&
++                dev->fmt.dwChannelMask && fmtex->dwChannelMask != dev->fmt.dwChannelMask)
++            return AUDCLNT_E_UNSUPPORTED_FORMAT;
++    }
++    else
++    {
++        is_float = fmt->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
++        is_pcm = fmt->wFormatTag == WAVE_FORMAT_PCM;
++        valid = fmt->wBitsPerSample;
++    }
++    if (fmt->nChannels != channels)
++        return AUDCLNT_E_UNSUPPORTED_FORMAT;
++    if (!exclusive_rate_ok(fmt->nSamplesPerSec))
++        return AUDCLNT_E_UNSUPPORTED_FORMAT;
++    if (is_float)
++        return fmt->wBitsPerSample == 32 && valid == 32 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    if (!is_pcm)
++        return AUDCLNT_E_UNSUPPORTED_FORMAT;
++    switch (fmt->wBitsPerSample)
++    {
++    case 16: return valid == 16 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    case 24: return valid == 24 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    case 32: return valid == 32 || valid == 24 ? S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    }
++    return AUDCLNT_E_UNSUPPORTED_FORMAT;
++}
++
++struct in_use_ctx
++{
++    uint32_t device;
++    BOOL exclusive, done;
++};
++
++static void in_use_device_cb(pa_context *c, const pa_sink_info *i, int eol, void *userdata)
++{
++    struct in_use_ctx *ctx = userdata;
++    if (eol) ctx->done = TRUE;
++    else if (i) ctx->device = i->index;
++    pulse_broadcast();
++}
++
++static void in_use_source_cb(pa_context *c, const pa_source_info *i, int eol, void *userdata)
++{
++    struct in_use_ctx *ctx = userdata;
++    if (eol) ctx->done = TRUE;
++    else if (i) ctx->device = i->index;
++    pulse_broadcast();
++}
++
++static void in_use_sink_input_cb(pa_context *c, const pa_sink_input_info *i, int eol, void *userdata)
++{
++    struct in_use_ctx *ctx = userdata;
++    const char *v;
++    if (eol) ctx->done = TRUE;
++    else if (i && i->sink == ctx->device && (v = pa_proplist_gets(i->proplist, EXCLUSIVE_PROP)) && !strcmp(v, "1"))
++        ctx->exclusive = TRUE;
++    pulse_broadcast();
++}
++
++static void in_use_source_output_cb(pa_context *c, const pa_source_output_info *i, int eol, void *userdata)
++{
++    struct in_use_ctx *ctx = userdata;
++    const char *v;
++    if (eol) ctx->done = TRUE;
++    else if (i && i->source == ctx->device && (v = pa_proplist_gets(i->proplist, EXCLUSIVE_PROP)) && !strcmp(v, "1"))
++        ctx->exclusive = TRUE;
++    pulse_broadcast();
++}
++
++static void wait_ctx(pa_operation *o, BOOL *done)
++{
++    if (!o) { *done = TRUE; return; }
++    while (pa_operation_get_state(o) == PA_OPERATION_RUNNING && !*done)
++        pulse_cond_wait();
++    pa_operation_unref(o);
++}
++
++/* TRUE if a program has the device (pulse_name, "" for the default) exclusively */
++static BOOL device_held_exclusively(EDataFlow flow, const char *pulse_name)
++{
++    struct in_use_ctx ctx = { PA_INVALID_INDEX, FALSE, FALSE };
++    const char *name = pulse_name[0] ? pulse_name : current_default(flow);
++
++#ifdef SG_MUTANT_PULSE_EXCLUSIVE_NO_IN_USE
++    return FALSE;
++#endif
++    if (!name || !name[0])
++        return FALSE;
++    if (flow == eRender)
++        wait_ctx(pa_context_get_sink_info_by_name(pulse_ctx, name, in_use_device_cb, &ctx), &ctx.done);
++    else
++        wait_ctx(pa_context_get_source_info_by_name(pulse_ctx, name, in_use_source_cb, &ctx), &ctx.done);
++    if (ctx.device == PA_INVALID_INDEX)
++        return FALSE;
++    ctx.done = FALSE;
++    if (flow == eRender)
++        wait_ctx(pa_context_get_sink_input_info_list(pulse_ctx, in_use_sink_input_cb, &ctx), &ctx.done);
++    else
++        wait_ctx(pa_context_get_source_output_info_list(pulse_ctx, in_use_source_output_cb, &ctx), &ctx.done);
++    return ctx.exclusive;
++}
++
+ static HRESULT pulse_stream_connect(struct pulse_stream *stream, const char *pulse_name, UINT32 period_bytes)
+ {
+     pa_stream_flags_t flags = PA_STREAM_START_CORKED | PA_STREAM_START_UNMUTED | PA_STREAM_ADJUST_LATENCY;
+@@ -1436,7 +1589,16 @@
+ 
+     ret = InterlockedIncrement(&number);
+     sprintf(buffer, "audio stream #%i", ret);
+-    stream->stream = pa_stream_new(pulse_ctx, buffer, &stream->ss, &stream->map);
++    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
++    {
++        /* wine-sg 9715: marked, so other clients find the device held */
++        pa_proplist *props = pa_proplist_new();
++        pa_proplist_sets(props, EXCLUSIVE_PROP, "1");
++        stream->stream = pa_stream_new_with_proplist(pulse_ctx, buffer, &stream->ss, &stream->map, props);
++        pa_proplist_free(props);
++    }
++    else
++        stream->stream = pa_stream_new(pulse_ctx, buffer, &stream->ss, &stream->map);
+ 
+     if (!stream->stream) {
+         WARN("pa_stream_new returned error %i\n", pa_context_errno(pulse_ctx));
+@@ -1452,6 +1614,10 @@
+     attr.tlength = period_bytes * 3;
+     attr.maxlength = stream->bufsize_frames * pa_frame_size(&stream->ss);
+     attr.prebuf = pa_frame_size(&stream->ss);
++    /* wine-sg 9715: an exclusive stream's buffer may be a single period (event
++     * driven); the sound server's own must hold more than that */
++    if (stream->share == AUDCLNT_SHAREMODE_EXCLUSIVE)
++        attr.maxlength = max(attr.maxlength, max(attr.tlength, pa_bytes_per_second(&stream->ss) / 5));
+ #ifndef SG_MUTANT_PULSE_SHORT_TLENGTH
+     /* Stained Glass: what the program has written goes to the sound server at once, as Windows'
+      * audio engine takes it, up to 100 ms. With three periods (30 ms) there, the rest waited in
+@@ -1544,10 +1710,12 @@
+     HRESULT hr;
+     char *name;
+ 
++#ifdef SG_MUTANT_PULSE_NO_EXCLUSIVE
+     if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE) {
+         params->result = AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
+         return STATUS_SUCCESS;
+     }
++#endif
+ 
+     pulse_lock();
+ 
+@@ -1561,6 +1729,21 @@
+         return STATUS_SUCCESS;
+     }
+ 
++    /* wine-sg 9715: the device's own formats only, and not while a program holds it */
++    if (params->share == AUDCLNT_SHAREMODE_EXCLUSIVE &&
++            FAILED(params->result = exclusive_format_ok(params->flow, params->device, params->fmt)))
++    {
++        pulse_unlock();
++        return STATUS_SUCCESS;
++    }
++    if (device_held_exclusively(params->flow, params->device))
++    {
++        TRACE("%s is held exclusively\n", debugstr_a(params->device));
++        params->result = AUDCLNT_E_DEVICE_IN_USE;
++        pulse_unlock();
++        return STATUS_SUCCESS;
++    }
++
+     if (!(stream = calloc(1, sizeof(*stream))))
+     {
+         pulse_unlock();
+@@ -1598,7 +1781,8 @@
+          * stays on it */
+         const char *def = current_default(params->flow), *device = params->device;
+ #ifndef SG_MUTANT_PULSE_DEFAULT_PINNED
+-        if (def && def[0] && !strcmp(def, device))
++        /* (an exclusive stream has the device itself: it stays, as on Windows) */
++        if (def && def[0] && !strcmp(def, device) && params->share != AUDCLNT_SHAREMODE_EXCLUSIVE)
+             device = "";
+ #endif
+         hr = pulse_stream_connect(stream, device, stream->period_bytes);
+@@ -2626,13 +2810,23 @@
+         break;
+     }
+ 
+-    if (exclusive) { /* This driver does not support exclusive mode. */
++    if (exclusive) {
++#ifdef SG_MUTANT_PULSE_NO_EXCLUSIVE
+         if (params->result == S_OK)
+             params->result = params->flow == eCapture ?
+                                              AUDCLNT_E_UNSUPPORTED_FORMAT :
+                                              AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED;
+         else if (params->result == S_FALSE)
+             params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
++#else
++        /* wine-sg 9715: what the device takes as it is (see exclusive_format_ok) */
++        if (params->result == S_OK) {
++            pulse_lock();
++            params->result = exclusive_format_ok(params->flow, params->device, params->fmt_in);
++            pulse_unlock();
++        } else if (params->result == S_FALSE)
++            params->result = AUDCLNT_E_UNSUPPORTED_FORMAT;
++#endif
+     }
+ 
+     return STATUS_SUCCESS;
+--- a/dlls/mmdevapi/client.c
++++ b/dlls/mmdevapi/client.c
+@@ -167,10 +167,12 @@
+             else if (flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK) {
+                 if (*duration != *period)
+                     return AUDCLNT_E_BUFDURATION_PERIOD_NOT_EQUAL;
+-
+-                FIXME("EXCLUSIVE mode with EVENTCALLBACK\n");
+-
++#ifdef SG_MUTANT_MMDEV_NO_EXCLUSIVE_EVENT
+                 return AUDCLNT_E_DEVICE_IN_USE;
++#endif
++                /* Stained Glass OS (wine-sg 9715): an event-driven exclusive stream's
++                 * buffer is one period, the program filling all of it at each event
++                 * (the driver signals when the previous one went to the device) */
+             } else if (*duration < 8 * *period)
+                 *duration = 8 * *period; /* May grow above 2s. */
+         }

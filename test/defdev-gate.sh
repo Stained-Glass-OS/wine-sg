@@ -99,7 +99,7 @@ check() {
 check registered   "a notification client registers"
 check told         "the default output changes: the program is told"
 check roles        "for every role (multimedia, communications)"
-check id           "with the default device's ID"
+check id           "with the new default device's ID (9714)"
 check told_playing "and with a stream playing"
 check capture      "the default input changes: told"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"

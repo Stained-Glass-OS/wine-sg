@@ -1,0 +1,589 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] winepulse, mmdevapi: The endpoints are the sound server's devices, the default its default (9714)
+
+On Windows the endpoints IMMDeviceEnumerator lists are the machine's
+devices by their own names, and the default endpoint is the device the
+person chose, with that device's ID. When the person picks another,
+programs are told the new device's ID, GetDefaultAudioEndpoint returns
+that device, and the streams of the default device move with it (stream
+switching); a stream on a device the program chose stays there. A device
+plugged in is added (OnDeviceAdded), one taken away is no longer present
+(OnDeviceStateChanged DEVICE_STATE_NOTPRESENT). Wine listed a stand-in
+"PulseAudio Output" as the default endpoint, whose ID never changed (9419
+told programs of a change with the same ID).
+
+winepulse lists the sound server's devices (the stand-in only when it has
+none) with the server's default as default_idx (read when the driver
+loads, then from its connection); a stream created on the device that is
+the default follows the server's default, one on another device keeps
+PA_STREAM_DONT_MOVE. It subscribes to sinks and sources coming and going
+(SESSION_EVENT_DEVICES_*) and reads the device list again from its
+connection then, a new device's format from the server's own. mmdevapi
+reads the driver's list again on those events and on a default change:
+new devices are added, gone ones NOTPRESENT, the default endpoint is the
+driver's default device, and OnDefaultDeviceChanged goes out when it is
+another device. The device list is changed and read under a lock now.
+Programs that kept the stand-in's ID still open it (it follows the
+default, as before).
+
+Gate: test/endpoints-gate.sh; test/defdev-gate.sh checks the new ID.
+---
+--- a/dlls/mmdevapi/unixlib.h
++++ b/dlls/mmdevapi/unixlib.h
+@@ -240,6 +240,9 @@
+ #define SESSION_EVENT_VOLUME          0
+ #define SESSION_EVENT_DEFAULT_RENDER  1   /* the sound server's default output changed */
+ #define SESSION_EVENT_DEFAULT_CAPTURE 2   /* its default input */
++/* wine-sg 9714: an output or input came or went (the device list changed) */
++#define SESSION_EVENT_DEVICES_RENDER  3
++#define SESSION_EVENT_DEVICES_CAPTURE 4
+ 
+ struct set_event_handle_params
+ {
+--- a/dlls/mmdevapi/mmdevapi_private.h
++++ b/dlls/mmdevapi/mmdevapi_private.h
+@@ -58,6 +58,7 @@
+     DWORD state;
+     GUID devguid;
+     WCHAR *drv_id;
++    BOOL seen;   /* wine-sg 9714: in the driver's list as last read */
+ 
+     struct list entry;
+ } MMDevice;
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -70,6 +70,16 @@
+ 
+ static MMDevEnumImpl enumerator;
+ static struct list device_list = LIST_INIT(device_list);
++/* Stained Glass OS (wine-sg 9714): devices come and go while programs run
++ * (refresh_driver_devices); the list is read and changed under this lock */
++static CRITICAL_SECTION devices_cs;
++static CRITICAL_SECTION_DEBUG devices_cs_debug =
++{
++    0, 0, &devices_cs,
++    { &devices_cs_debug.ProcessLocksList, &devices_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": devices_cs") }
++};
++static CRITICAL_SECTION devices_cs = { &devices_cs_debug, -1, 0, 0, 0, 0 };
+ static IMMDevice info_device;
+ 
+ typedef struct MMDevColImpl
+@@ -824,6 +834,7 @@
+     This->devices_count = 0;
+     *ppv = &This->IMMDeviceCollection_iface;
+ 
++    EnterCriticalSection(&devices_cs);
+     LIST_FOR_EACH_ENTRY(cur, &device_list, MMDevice, entry)
+     {
+         if ((cur->flow == flow || flow == eAll) && (cur->state & state))
+@@ -846,6 +857,7 @@
+             }
+         }
+     }
++    LeaveCriticalSection(&devices_cs);
+ 
+     return S_OK;
+ }
+@@ -1099,6 +1111,7 @@
+         return S_OK;
+     }
+ 
++    EnterCriticalSection(&devices_cs);
+     LIST_FOR_EACH_ENTRY(impl, &device_list, MMDevice, entry)
+     {
+         HRESULT hr;
+@@ -1116,10 +1129,12 @@
+             CoTaskMemFree(str);
+             IMMDevice_AddRef(dev);
+             *device = dev;
++            LeaveCriticalSection(&devices_cs);
+             return S_OK;
+         }
+         CoTaskMemFree(str);
+     }
++    LeaveCriticalSection(&devices_cs);
+     TRACE("Could not find device %s\n", debugstr_w(name));
+     return E_INVALIDARG;
+ }
+@@ -1158,7 +1173,138 @@
+  * changed (the person chose another in the volume flyout or Settings): Windows
+  * tells programs (IMMNotificationClient::OnDefaultDeviceChanged, every role, with
+  * the default device's ID), unless Wine's own default was set apart (winecfg's
+- * DefaultOutput/DefaultInput), which the sound server's change does not move */
++ * DefaultOutput/DefaultInput), which the sound server's change does not move.
++ *
++ * wine-sg 9714: the endpoints are the server's devices, so the default endpoint
++ * is a device of its own: the driver's list is read again, the default endpoint
++ * becomes the device the server has as default and programs hear its ID; a device
++ * that came is added (OnDeviceAdded, OnDeviceStateChanged ACTIVE), one that went
++ * is no longer present (OnDeviceStateChanged DEVICE_STATE_NOTPRESENT), as
++ * Windows tells them when a headset is plugged in or taken away. */
++void notify_default_device_changed(EDataFlow flow);
++
++static void set_device_state(MMDevice *dev, DWORD state)
++{
++    WCHAR guidstr[39];
++    HKEY key;
++
++    dev->state = state;
++    StringFromGUID2(&dev->devguid, guidstr, ARRAY_SIZE(guidstr));
++    if (!RegOpenKeyExW(dev->flow == eRender ? key_render : key_capture, guidstr, 0,
++                       KEY_WRITE | KEY_WOW64_64KEY, &key))
++    {
++        RegSetValueExW(key, L"DeviceState", 0, REG_DWORD, (const BYTE *)&state, sizeof(state));
++        RegCloseKey(key);
++    }
++}
++
++struct device_change
++{
++    MMDevice *dev;
++    BOOL added;
++};
++
++static void notify_device_change(const struct device_change *change)
++{
++    struct NotificationClientWrapper *wrapper;
++    WCHAR *id;
++
++    if (FAILED(IMMDevice_GetId(&change->dev->IMMDevice_iface, &id)))
++        return;
++    TRACE("%s %s state %#lx\n", debugstr_w(id), change->added ? "added" : "changed", change->dev->state);
++    LIST_FOR_EACH_ENTRY(wrapper, &g_notif_clients, struct NotificationClientWrapper, entry)
++    {
++        if (change->added)
++            IMMNotificationClient_OnDeviceAdded(wrapper->client, id);
++        IMMNotificationClient_OnDeviceStateChanged(wrapper->client, id, change->dev->state);
++    }
++    CoTaskMemFree(id);
++}
++
++static void refresh_driver_devices(EDataFlow flow)
++{
++    struct get_endpoint_ids_params params;
++    struct device_change *changes;
++    MMDevice *dev, *def = NULL, *old_def;
++    UINT i, nchanges = 0;
++
++    params.flow = flow;
++    params.size = 1024;
++    params.endpoints = NULL;
++    do {
++        free(params.endpoints);
++        params.endpoints = malloc(params.size);
++        __wine_unix_call(drvs.module_unixlib, get_endpoint_ids, &params);
++    } while (params.result == HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER));
++    if (FAILED(params.result))
++    {
++        free(params.endpoints);
++        return;
++    }
++
++    EnterCriticalSection(&devices_cs);
++    changes = calloc(params.num + list_count(&device_list) + 1, sizeof(*changes));
++    LIST_FOR_EACH_ENTRY(dev, &device_list, MMDevice, entry)
++        dev->seen = FALSE;
++    for (i = 0; i < params.num; i++)
++    {
++        const WCHAR *name = (WCHAR *)((char *)params.endpoints + params.endpoints[i].name);
++        const char *dev_name = (char *)params.endpoints + params.endpoints[i].device;
++        MMDevice *found = NULL;
++        GUID guid;
++
++        drvs.pget_device_guid(flow, dev_name, &guid);
++        LIST_FOR_EACH_ENTRY(dev, &device_list, MMDevice, entry)
++            if (dev->flow == flow && IsEqualGUID(&dev->devguid, &guid)) { found = dev; break; }
++        if (!found)
++        {
++            if ((found = MMDevice_Create(name, &guid, flow, DEVICE_STATE_ACTIVE, FALSE)) && changes)
++            {
++                changes[nchanges].dev = found;
++                changes[nchanges++].added = TRUE;
++            }
++        }
++        else if (found->state != DEVICE_STATE_ACTIVE)
++        {
++            set_device_state(found, DEVICE_STATE_ACTIVE);
++            if (changes) changes[nchanges++].dev = found;
++        }
++        if (!found) continue;
++        found->seen = TRUE;
++        if (i == params.default_idx) def = found;
++    }
++    LIST_FOR_EACH_ENTRY(dev, &device_list, MMDevice, entry)
++    {
++        if (dev->flow != flow || dev->seen || dev->state != DEVICE_STATE_ACTIVE)
++            continue;
++        set_device_state(dev, DEVICE_STATE_NOTPRESENT);
++        if (changes) changes[nchanges++].dev = dev;
++    }
++    old_def = flow == eRender ? MMDevice_def_play : MMDevice_def_rec;
++#ifndef SG_MUTANT_MMDEV_DEFAULT_STAYS
++    if (def)
++    {
++        if (flow == eRender) MMDevice_def_play = def;
++        else MMDevice_def_rec = def;
++    }
++#endif
++    LeaveCriticalSection(&devices_cs);
++    free(params.endpoints);
++
++    for (i = 0; i < nchanges; i++)
++        if (changes[i].added) set_format(changes[i].dev);
++
++    EnterCriticalSection(&g_notif_lock);
++    for (i = 0; i < nchanges; i++)
++        notify_device_change(&changes[i]);
++    LeaveCriticalSection(&g_notif_lock);
++    free(changes);
++
++    def = flow == eRender ? MMDevice_def_play : MMDevice_def_rec;
++    if (def != old_def)
++        notify_default_device_changed(flow);
++}
++
+ void notify_default_device_changed(EDataFlow flow)
+ {
+     WCHAR reg_key[256], value[64];
+@@ -1184,6 +1330,13 @@
+     LeaveCriticalSection(&g_notif_lock);
+ }
+ 
++/* the session thread heard of a change: a device came or went, or the server's
++ * default is another */
++void driver_devices_changed(EDataFlow flow)
++{
++    refresh_driver_devices(flow);
++}
++
+ static BOOL notify_if_changed(EDataFlow flow, ERole role, HKEY key,
+                               const WCHAR *val_name, WCHAR *old_val, IMMDevice *def_dev)
+ {
+--- a/dlls/mmdevapi/session.c
++++ b/dlls/mmdevapi/session.c
+@@ -176,7 +176,7 @@
+ }
+ 
+ extern WCHAR *get_application_name(void);
+-extern void notify_default_device_changed(EDataFlow flow);
++extern void driver_devices_changed(EDataFlow flow);
+ extern HRESULT main_loop_start(void);
+ 
+ static DWORD WINAPI session_volume_thread(void *arg)
+@@ -198,10 +198,11 @@
+         if (__wine_unix_call(drvs.module_unixlib, session_volume_wait, &params) || params.result != S_OK)
+             break;
+         /* wine-sg 9419: the sound server's default output or input changed */
+-        if (params.kind == SESSION_EVENT_DEFAULT_RENDER)
+-            notify_default_device_changed(eRender);
+-        else if (params.kind == SESSION_EVENT_DEFAULT_CAPTURE)
+-            notify_default_device_changed(eCapture);
++        /* wine-sg 9714: and the devices are the server's: read them again */
++        if (params.kind == SESSION_EVENT_DEFAULT_RENDER || params.kind == SESSION_EVENT_DEVICES_RENDER)
++            driver_devices_changed(eRender);
++        else if (params.kind == SESSION_EVENT_DEFAULT_CAPTURE || params.kind == SESSION_EVENT_DEVICES_CAPTURE)
++            driver_devices_changed(eCapture);
+         else
+             session_external_volume(params.stream, params.level, params.mute);
+     }
+--- a/dlls/winepulse.drv/pulse.c
++++ b/dlls/winepulse.drv/pulse.c
+@@ -119,6 +119,7 @@
+     UINT index;
+     REFERENCE_TIME min_period, def_period;
+     WAVEFORMATEXTENSIBLE fmt;
++    BOOL present;   /* wine-sg 9714: the sound server has it now */
+     char pulse_name[0];
+ } PhysDevice;
+ 
+@@ -140,6 +141,18 @@
+  * they change (IMMNotificationClient::OnDefaultDeviceChanged) */
+ static char *default_sink_name, *default_source_name;
+ static BOOL default_known, default_render_changed, default_capture_changed;
++/* Stained Glass OS (wine-sg 9714): the sound server's defaults when the driver
++ * loaded (before a connection of its own tells them), and outputs or inputs that
++ * came or went since the device list was last read */
++static char *probe_default_sink, *probe_default_source;
++static BOOL devices_render_changed, devices_capture_changed;
++
++static const char *current_default(EDataFlow flow)
++{
++    if (default_known)
++        return flow == eRender ? default_sink_name : default_source_name;
++    return flow == eRender ? probe_default_sink : probe_default_source;
++}
+ 
+ static ULONG_PTR zero_bits = 0;
+ 
+@@ -327,19 +340,56 @@
+     return STATUS_SUCCESS;
+ }
+ 
++static void refresh_device_list(EDataFlow flow);
++
++/* Stained Glass OS (wine-sg 9714): the endpoints are the sound server's outputs
++ * and inputs as they are now, by their own names, and the default endpoint is
++ * the server's default device, as Windows' are the real devices with the one the
++ * person chose as default. The stand-in "PulseAudio Output"/"Input" (the server's
++ * default, whichever it is) is listed only when the server has no device. */
++static BOOL endpoint_listed(const PhysDevice *dev, BOOL any_real)
++{
++#ifdef SG_MUTANT_PULSE_PSEUDO_DEFAULT
++    return dev->present || !dev->pulse_name[0];
++#endif
++    if (!dev->pulse_name[0])
++        return !any_real;
++    return dev->present;
++}
++
+ static NTSTATUS pulse_get_endpoint_ids(void *args)
+ {
+     struct get_endpoint_ids_params *params = args;
+     struct list *list = (params->flow == eRender) ? &g_phys_speakers : &g_phys_sources;
+     struct endpoint *endpoint = params->endpoints;
+     size_t len, name_len, needed;
+-    unsigned int offset;
++    unsigned int offset, i, pseudo_idx = 0;
++    const char *def;
++    BOOL any_real = FALSE;
+     PhysDevice *dev;
+ 
+-    params->num = list_count(list);
++    pulse_lock();
++    refresh_device_list(params->flow);
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (dev->pulse_name[0] && dev->present) any_real = TRUE;
++    params->num = 0;
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (endpoint_listed(dev, any_real)) params->num++;
+     offset = needed = params->num * sizeof(*params->endpoints);
++    def = current_default(params->flow);
++    params->default_idx = 0;
++    i = 0;
+ 
+     LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry) {
++        if (!endpoint_listed(dev, any_real))
++            continue;
++        if (!dev->pulse_name[0])
++            pseudo_idx = i;
++#ifndef SG_MUTANT_PULSE_PSEUDO_DEFAULT
++        else if (def && !strcmp(def, dev->pulse_name))
++            params->default_idx = i;
++#endif
++        i++;
+         name_len = lstrlenW(dev->name) + 1;
+         len = strlen(dev->pulse_name) + 1;
+         needed += name_len * sizeof(WCHAR) + ((len + 1) & ~1);
+@@ -354,7 +404,11 @@
+             endpoint++;
+         }
+     }
+-    params->default_idx = 0;
++#ifdef SG_MUTANT_PULSE_PSEUDO_DEFAULT
++    params->default_idx = pseudo_idx;
++#endif
++    (void)pseudo_idx;
++    pulse_unlock();
+ 
+     if (needed > params->size) {
+         params->size = needed;
+@@ -581,6 +635,21 @@
+         return;
+     }
+ #endif
++    /* wine-sg 9714: an output or input came or went */
++    if (((t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SINK
++            || (t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SOURCE))
++    {
++        if ((t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_NEW
++                || (t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) == PA_SUBSCRIPTION_EVENT_REMOVE)
++        {
++            if ((t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) == PA_SUBSCRIPTION_EVENT_SINK)
++                devices_render_changed = TRUE;
++            else
++                devices_capture_changed = TRUE;
++            pthread_cond_broadcast(&volume_cond);
++        }
++        return;
++    }
+     if ((t & PA_SUBSCRIPTION_EVENT_FACILITY_MASK) != PA_SUBSCRIPTION_EVENT_SINK_INPUT
+             || (t & PA_SUBSCRIPTION_EVENT_TYPE_MASK) != PA_SUBSCRIPTION_EVENT_CHANGE
+             || !volume_stream_by_sink_input(index))
+@@ -626,7 +695,8 @@
+         pa_operation *o;
+ 
+         pa_context_set_subscribe_callback(pulse_ctx, pulse_subscribe_cb, NULL);
+-        if ((o = pa_context_subscribe(pulse_ctx, PA_SUBSCRIPTION_MASK_SINK_INPUT | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL)))
++        if ((o = pa_context_subscribe(pulse_ctx, PA_SUBSCRIPTION_MASK_SINK_INPUT | PA_SUBSCRIPTION_MASK_SERVER
++                                      | PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE, NULL, NULL)))
+             pa_operation_unref(o);
+         default_known = FALSE;
+         if ((o = pa_context_get_server_info(pulse_ctx, pulse_server_info_cb, NULL)))
+@@ -792,6 +862,7 @@
+     dev->channel_mask = channel_mask;
+     dev->def_period = 0;
+     dev->min_period = 0;
++    dev->present = TRUE;
+     fill_device_info(dev, proplist);
+     memcpy(dev->pulse_name, pulse_name, len + 1);
+ 
+@@ -985,6 +1056,107 @@
+         fmt->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
+ }
+ 
++static void probe_server_info_cb(pa_context *c, const pa_server_info *info, void *user)
++{
++    if (!info)
++        return;
++    free(probe_default_sink);
++    free(probe_default_source);
++    probe_default_sink = strdup(info->default_sink_name ? info->default_sink_name : "");
++    probe_default_source = strdup(info->default_source_name ? info->default_source_name : "");
++}
++
++/* wine-sg 9714: the device list again, from the connection the streams use: an
++ * output or input plugged in since the driver loaded is added (its format from
++ * the server's own for it, its periods the server's as the others have them), one
++ * gone is no longer present. Called with the lock held, the main loop running. */
++struct refresh_ctx
++{
++    EDataFlow flow;
++    BOOL done;
++};
++
++static void refresh_add(struct list *list, pa_proplist *proplist, int index, EndpointFormFactor form,
++                        const pa_sample_spec *ss, const pa_channel_map *map, const char *name, const char *desc)
++{
++    PhysDevice *dev, *ref = NULL;
++    WAVEFORMATEX *wfx;
++
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry) {
++        if (!ref && dev->def_period) ref = dev;
++        if (strcmp(dev->pulse_name, name)) continue;
++        dev->present = TRUE;
++        return;
++    }
++    pulse_add_device(list, proplist, index, form, pulse_channel_map_to_channel_mask(map), name, desc);
++    dev = LIST_ENTRY(list_tail(list), PhysDevice, entry);
++    if (strcmp(dev->pulse_name, name))
++        return;
++    dev->def_period = ref ? ref->def_period : 100000;
++    dev->min_period = ref ? ref->min_period : 100000;
++    /* as the format probe finds it: the server mixes in 32-bit float at the
++     * device's rate, with its channels */
++    wfx = &dev->fmt.Format;
++    wfx->wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++    wfx->cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
++    convert_channel_map(map, &dev->fmt);
++    wfx->wBitsPerSample = 32;
++    wfx->nSamplesPerSec = ss->rate;
++    wfx->nBlockAlign = wfx->nChannels * 4;
++    wfx->nAvgBytesPerSec = wfx->nSamplesPerSec * wfx->nBlockAlign;
++    dev->fmt.Samples.wValidBitsPerSample = 32;
++    dev->fmt.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
++    TRACE("new device %s\n", debugstr_a(name));
++}
++
++static void refresh_sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *userdata)
++{
++    struct refresh_ctx *ctx = userdata;
++
++    if (eol) ctx->done = TRUE;
++    else if (i && i->name && i->name[0])
++        refresh_add(&g_phys_speakers, i->proplist, i->index, Speakers, &i->sample_spec, &i->channel_map,
++                    i->name, i->description);
++    pulse_broadcast();
++}
++
++static void refresh_source_cb(pa_context *c, const pa_source_info *i, int eol, void *userdata)
++{
++    struct refresh_ctx *ctx = userdata;
++
++    if (eol) ctx->done = TRUE;
++    else if (i && i->name && i->name[0])
++        refresh_add(&g_phys_sources, i->proplist, i->index,
++                    (i->monitor_of_sink == PA_INVALID_INDEX) ? Microphone : LineLevel,
++                    &i->sample_spec, &i->channel_map, i->name, i->description);
++    pulse_broadcast();
++}
++
++static void refresh_device_list(EDataFlow flow)
++{
++    struct list *list = (flow == eRender) ? &g_phys_speakers : &g_phys_sources;
++    struct refresh_ctx ctx = { flow, FALSE };
++    pa_operation *o;
++    PhysDevice *dev;
++
++    if (!pulse_ml || !pulse_ctx || pa_context_get_state(pulse_ctx) != PA_CONTEXT_READY)
++        return;
++    if (flow == eRender)
++        o = pa_context_get_sink_info_list(pulse_ctx, refresh_sink_cb, &ctx);
++    else
++        o = pa_context_get_source_info_list(pulse_ctx, refresh_source_cb, &ctx);
++    if (!o)
++        return;
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (dev->pulse_name[0]) dev->present = FALSE;
++    while (pa_operation_get_state(o) == PA_OPERATION_RUNNING && !ctx.done)
++        pulse_cond_wait();
++    pa_operation_unref(o);
++    if (!ctx.done)   /* the connection failed under us: as they were */
++        LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++            dev->present = TRUE;
++}
++
+ /* some poorly-behaved applications call audio functions during DllMain, so we
+  * have to do as much as possible without creating a new thread. this function
+  * sets up a synchronous connection to verify the server is running and query
+@@ -1043,6 +1215,14 @@
+     list_init(&g_phys_speakers);
+     list_init(&g_phys_sources);
+ 
++    o = pa_context_get_server_info(pulse_ctx, probe_server_info_cb, NULL);
++    if (o) {
++        while (pa_mainloop_iterate(pulse_ml, 1, &ret) >= 0 &&
++                pa_operation_get_state(o) == PA_OPERATION_RUNNING)
++        {}
++        pa_operation_unref(o);
++    }
++
+     /* Burnout Paradise Remastered expects device name to have a space. */
+     pulse_add_device(&g_phys_speakers, NULL, 0, Speakers, 0, "", "PulseAudio Output");
+     pulse_add_device(&g_phys_sources, NULL, 0, Microphone, 0, "", "PulseAudio Input");
+@@ -1411,7 +1591,18 @@
+ 
+     stream->share = params->share;
+     stream->flags = params->flags;
+-    hr = pulse_stream_connect(stream, params->device, stream->period_bytes);
++    {
++        /* wine-sg 9714: a stream on the device that is the server's default goes
++         * where the default goes, as Windows moves a stream of its default device
++         * (stream switching) when the person picks another; one on another device
++         * stays on it */
++        const char *def = current_default(params->flow), *device = params->device;
++#ifndef SG_MUTANT_PULSE_DEFAULT_PINNED
++        if (def && def[0] && !strcmp(def, device))
++            device = "";
++#endif
++        hr = pulse_stream_connect(stream, device, stream->period_bytes);
++    }
+     if (SUCCEEDED(hr)) {
+         UINT32 unalign;
+         const pa_buffer_attr *attr = pa_stream_get_buffer_attr(stream->stream);
+@@ -2744,6 +2935,15 @@
+     }
+     for (;;)
+     {
++        if (devices_render_changed || devices_capture_changed)
++        {
++            params->kind = devices_render_changed ? SESSION_EVENT_DEVICES_RENDER : SESSION_EVENT_DEVICES_CAPTURE;
++            if (devices_render_changed) devices_render_changed = FALSE;
++            else devices_capture_changed = FALSE;
++            params->result = S_OK;
++            pulse_unlock();
++            return STATUS_SUCCESS;
++        }
+         if (default_render_changed || default_capture_changed)
+         {
+             params->kind = default_render_changed ? SESSION_EVENT_DEFAULT_RENDER : SESSION_EVENT_DEFAULT_CAPTURE;

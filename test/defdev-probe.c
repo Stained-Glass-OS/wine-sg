@@ -97,7 +97,15 @@ int main(void)
     wait_for(&console, 1, 4000);
     say("told", console >= 1, "OnDefaultDeviceChanged(eRender, eConsole) %ld time(s)", console);
     say("roles", multimedia >= 1 && communications >= 1, "eMultimedia %ld, eCommunications %ld", multimedia, communications);
-    say("id", console >= 1 && !lstrcmpW(last_id, def_id), "with the default device's ID (%ls)", last_id);
+    {
+        /* wine-sg 9714: the default is a device of its own, so the ID is the new one's */
+        IMMDevice *now;
+        WCHAR *now_id = NULL;
+        IMMDeviceEnumerator_GetDefaultAudioEndpoint(mmde, eRender, eConsole, &now);
+        IMMDevice_GetId(now, &now_id);
+        say("id", console >= 1 && now_id && !lstrcmpW(last_id, now_id) && lstrcmpW(last_id, def_id),
+            "with the new default device's ID (%ls; was %ls)", last_id, def_id);
+    }
 
     /* playing: and back */
     IMMDevice_Activate(dev, &IID_IAudioClient, CLSCTX_ALL, NULL, (void **)&ac);

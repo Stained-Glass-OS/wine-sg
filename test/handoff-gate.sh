@@ -9,7 +9,8 @@
 # own taskmgr.exe and wmplayer.exe hand off the same way. From a 64-bit and a
 # 32-bit caller, with the arguments intact; never in a loop; Wine's Task
 # Manager still runs when nothing is registered. Win+Shift+S and Print Screen
-# run snippingtool.exe /clip, Ctrl+Shift+Esc taskmgr.exe (0123).
+# run snippingtool.exe /clip, Ctrl+Shift+Esc taskmgr.exe (0123). sndvol.exe hands
+# off to the App Paths Volume Mixer with its switches (9713).
 #
 #   WINE=/opt/wine-sg/bin/wine test/handoff-gate.sh
 set -u
@@ -27,7 +28,7 @@ command -v xvfb-run >/dev/null && command -v xdotool >/dev/null || { echo "SKIP:
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
 T=$(mktemp -d /var/tmp/sg-handoff.XXXXXX)
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" WINESERVER
-cleanup() { "$WINESERVER" -k 2>/dev/null; rm -rf "$T"; }
+cleanup() { "$WINESERVER" -k 2>/dev/null; sg_kill_prefix "$WINEPREFIX"; rm -rf "$T"; }
 trap cleanup EXIT INT TERM
 
 "$MINGW" -municode -O2 -o "$T/probe64.exe" "$HERE/handoff-probe.c" &&
@@ -37,13 +38,13 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 C="$WINEPREFIX/drive_c"
 cp "$T/probe64.exe" "$C/probe64.exe"; cp "$T/probe32.exe" "$C/probe32.exe"; cp "$T/probe64.exe" "$C/standin.exe"
-for n in calc charmap mspaint snippingtool; do
+for n in calc charmap mspaint sndvol snippingtool; do
     for d in system32 syswow64; do
         [ -f "$C/windows/$d/$n.exe" ] && pass "$d\\$n.exe exists" || fail "no $d\\$n.exe"
     done
 done
 AP='HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths'
-for n in calc charmap mspaint snippingtool taskmgr wmplayer; do
+for n in calc charmap mspaint sndvol snippingtool taskmgr wmplayer; do
     "$WINE" reg add "$AP\\$n.exe" /ve /d 'C:\standin.exe' /f >/dev/null 2>&1
 done
 "$WINE" reg add 'HKCU\Software\Wine\Explorer' /v Desktop /d shell /f >/dev/null 2>&1
@@ -70,6 +71,8 @@ mark charmap32; P probe32.exe run 'charmap'; seen
 mark calc32;   P probe32.exe run 'calc.exe /x'; seen
 mark paint32;  P probe32.exe run 'mspaint.exe'; seen
 mark task32;   P probe32.exe run 'taskmgr.exe'; seen
+mark sndvol64; P probe64.exe run 'sndvol.exe -f 49283'; seen
+mark sndvol32; P probe32.exe run 'sndvol'; seen
 # keys reach the desktop's X window only once a window is on it: a Notepad, clicked
 "$WINE" notepad >/dev/null 2>&1 &
 sleep 3; xdotool mousemove 200 150 click 1; sleep 1
@@ -109,6 +112,8 @@ want charmap32 '"C:\standin.exe"' 'charmap from a 32-bit program (0124)'
 want calc32  '"C:\standin.exe" /x' 'calc.exe from a 32-bit program (syswow64) reaches the 64-bit App Paths view'
 want paint32 '"C:\standin.exe"' 'mspaint.exe from a 32-bit program'
 want task32  '"C:\standin.exe"' 'taskmgr.exe from a 32-bit program'
+want sndvol64 '"C:\standin.exe" -f 49283' 'sndvol.exe -f hands off to the App Paths Volume Mixer with its switch (9713)'
+want sndvol32 '"C:\standin.exe"' 'sndvol from a 32-bit program (9713)'
 want keys    '"C:\standin.exe" /clip' 'Win+Shift+S runs snippingtool.exe /clip'
 want prtsc   '"C:\standin.exe" /clip' 'Print Screen runs snippingtool.exe /clip'
 want ctrlshiftesc '"C:\standin.exe"' 'Ctrl+Shift+Esc opens Task Manager (taskmgr.exe, App Paths)'
