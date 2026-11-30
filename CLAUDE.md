@@ -3491,3 +3491,48 @@ the rest of Stained Glass is AGPL-3.0-or-later, and **AGPL-3.0 code cannot be
 incorporated into Wine.** That is precisely why Wine-bound work lives in this
 repo rather than in an AGPL one: a patch written elsewhere in the project could
 never be submitted upstream. Keep it that way.
+
+## `patches/sg/9356`-`9360`: what a screen reader reads, and the Ease of Access keys (access1)
+
+- **9356 oleacc**: the standard proxies screen readers (sg-shell's Narrator,
+  through UI Automation's MSAA bridge) read. List boxes and list views are
+  lists whose children are their items (child id = index + 1): name (a list
+  view's label; its other report columns the description, "Size: 3 KB"),
+  role, state (selected, focused, off screen), location, hit test,
+  navigation, the list's focus and selection. Another process's list view is
+  read through `VirtualAllocEx`/`ReadProcessMemory` (its messages carry
+  pointers), as Windows' proxy does; a list box through Wine's packed
+  `LB_GETTEXT`. Combo boxes and track bars are named by the static before
+  them (as edits are), valued by the selection / position. The desktop's
+  `accFocus` is the focused control's client object: top-level windows are
+  not `IsChild()` of the desktop, and UIA's `GetFocusedElement` stopped at the
+  desktop ("shell - Wine Desktop, pane"). The framework is the `item_*`
+  members of `win_class_vtbl` (`client_item()`). Tree views are outlines whose
+  items carry the tree view's own child ids (`item_valid`; ids from
+  `TVM_MAPHTREEITEMTOACCID`, 9357). Menus (#32768) are not done yet.
+- **9357 user32/comctl32**: EVENT_OBJECT_FOCUS for the item a list box's
+  caret moves to by the keyboard, for a list view's focused item (and when it
+  gets the focus), and a tree view's selected item by its own child id: each
+  tree item gets one at creation (`accId`), `TVM_MAPHTREEITEMTOACCID` /
+  `TVM_MAPACCIDTOHTREEITEM` answer both ways.
+- **9358 explorer**: Win+Ctrl+Enter Narrator on/off (WinEnterLaunchEnabled),
+  Win+Ctrl+N Narrator settings, Win+U Ease of Access; Left Alt+Left
+  Shift+Print Screen high contrast (asks when HCF_CONFIRMHOTKEY), and
+  `SystemSettings --set highcontrast sync` on WM_SETTINGCHANGE
+  SPI_SETHIGHCONTRAST; `--set access sync` on SPI_SETSTICKYKEYS / FILTERKEYS /
+  TOGGLEKEYS / MOUSEKEYS (the compositor acts on them: sg-compositor accessx.c). **Settings is started on a thread of its own**:
+  ShellExecute from the tray's thread held the shell's hotkeys and messages
+  while it ran (the second Left Alt+Left Shift+Print Screen was lost).
+- **9359 win32u**: the accessibility features start at Windows' defaults
+  (StickyKeys 510, Keyboard Response 126 / 1000 / 1000 / 500, ToggleKeys 62,
+  MouseKeys 62, HighContrast 126), not 0 (not even available).
+- **9360 notepad**: its editor answers OBJID_QUERYCLASSNAMEIDX as an edit
+  (oleacc's edit proxy: its WM_GETTEXT the value), named "Text Editor" by a
+  hidden static before it, as Windows Notepad's; it was a nameless "pane" and
+  Narrator echoed nothing typed into it. Gate `test/notepadacc-gate.sh`
+  (SG_MUTANT_NOTEPAD_NO_ACC).
+- Gates: `test/msaaitems-gate.sh` (a second process serves the controls;
+  mutants SG_MUTANT_DESKTOP_NO_FOCUS, SG_MUTANT_NO_LIST_PROXY,
+  SG_MUTANT_LB_NO_CARET_EVENT, SG_MUTANT_LV_NO_FOCUS_EVENT, SG_MUTANT_TV_NO_FOCUS_EVENT),
+  `test/accessdefaults-gate.sh` (SG_MUTANT_ACCESS_ZERO_DEFAULTS); the keys are
+  sg-shell's `test/narrator-check.sh` and `test/contrast-check.sh`.
