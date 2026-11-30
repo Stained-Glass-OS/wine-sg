@@ -14,6 +14,8 @@
 #     user who logged on last, back to the one still logged on when that user
 #     leaves; SYSTEM gets its user's token, as services ask for it (GOG
 #     Galaxy's: ERROR_NO_TOKEN while the console stayed SYSTEM's)
+#  5. (decide1) the session WTSEnumerateSessions lists as active is the user's,
+#     and SYSTEM gets its token from it; another user is refused
 # Exit 77 without the accounts or passwordless sudo.
 # Mutants: SG_MUTANT_SESSION_TOKEN_FOR_ALL (server/token.c),
 # SG_MUTANT_CONSOLE_STAYS_SYSTEM (server/process.c).
@@ -112,6 +114,17 @@ own=$(as "$SG_USER1" timeout -s KILL 90 "$WINE" cmd /c whoami /user 2>/dev/null 
     || fail "$SG_USER2, session $s1: $(v "$(probe "$SG_USER2" query "$s1")" QUERY)"
 [ "$(v "$(probe "$SG_USER1" query cur)" QUERY)" = "0 1314" ] && pass "...nor $SG_USER1 its own" \
     || fail "$SG_USER1, its session: $(v "$(probe "$SG_USER1" query cur)" QUERY)"
+
+# 5. (decide1, i0834) the other way a service finds the person at the console: the session
+#    WTSEnumerateSessions lists as active (9632), and SYSTEM gets that person's token from it
+a1=$(v "$(probe "$SG_SYSTEM" active)" ACTIVE)
+qa=$(v "$(probe "$SG_SYSTEM" query active)" QUERY)
+case "$a1:$qa" in
+    "$s1:1 $own $s1 primary") pass "SYSTEM: WTSEnumerateSessions' active session is $SG_USER1's ($s1), and its token is $SG_USER1's";;
+    *) fail "SYSTEM: the active session is $a1 ($SG_USER1 is in $s1), its token: $qa (GOG's 1008: ERROR_NO_TOKEN)";;
+esac
+[ "$(v "$(probe "$SG_USER2" query active)" QUERY)" = "0 1314" ] && pass "...$SG_USER2 asking the same is refused (ERROR_PRIVILEGE_NOT_HELD)" \
+    || fail "$SG_USER2, the active session: $(v "$(probe "$SG_USER2" query active)" QUERY)"
 
 # 4. the console follows logons
 c1=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE)

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The NCSI probe page for test/ncsi-gate.sh, on ADDRESS port 80: what it answers is in MODEFILE --
 "ok" the page Windows' probe expects, "portal" a captive portal's redirect to its sign-in page,
-"down" nothing (the connection is closed unanswered). Logs each request's path and Host."""
+"down" nothing (the connection is closed unanswered). Logs each request's path and Host, and the
+names of all the headers it sent (8750: nothing about the person or the machine)."""
 import socket
 import sys
 
@@ -27,8 +28,10 @@ while True:
     host = [l for l in data.decode("latin-1", "replace").split("\r\n") if l.lower().startswith("host:")]
     with open(log, "a") as fh:
         fh.write("%s %s %s\n" % (mode, first, host[0] if host else "-"))
+        names = [l.split(":", 1)[0].strip().lower() for l in data.decode("latin-1", "replace").split("\r\n")[1:] if ":" in l]
+        fh.write("headers %s\n" % ",".join(sorted(names)))
     if mode == "ok":
-        body = b"Microsoft Connect Test"
+        body = b"Stained Glass Connect Test"
         conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
     elif mode == "portal":
         conn.sendall(b"HTTP/1.1 302 Found\r\nLocation: http://portal.example/login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")

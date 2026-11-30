@@ -11,6 +11,8 @@
 # redirect (local network only), the page again, nothing answering, probing turned off (the route
 # decides again) -- its connectivity and its ConnectivityChanged events must follow each.
 #   WINE=... test/ncsi-gate.sh        (needs sudo -n, unshare, setpriv, python3)
+# The page answers "Stained Glass Connect Test", the content of our own probe host (8750), and each
+# probe sends only GET, Host, Connection and User-Agent.
 #   mutants: SG_MUTANT_NO_NCSI (nsiproxy.sys/tcpipreg.c), SG_MUTANT_NLM_IGNORE_NCSI (netprofm/list.c),
 #            SG_MUTANT_NCSI_ALWAYS_INTERNET (nsiproxy.sys/ncsi.c)
 set -u
@@ -62,6 +64,12 @@ kill $SP 2>/dev/null
 sed 's/^/      probe: /' "$W/requests" 2>/dev/null
 grep -q 'GET /connecttest.txt HTTP/1.1 Host: 127.0.0.1' "$W/requests" && echo "PASS  the probe asked for ActiveWebProbePath on ActiveWebProbeHost" ||
     echo "FAIL  no probe request seen"
+# 8750: a plain GET -- Host, Connection and Windows' generic User-Agent, nothing about the person or machine
+if grep -q '^headers ' "$W/requests" && ! grep '^headers ' "$W/requests" | grep -qvx 'headers connection,host,user-agent'; then
+    echo "PASS  each probe sent only Host, Connection and User-Agent"
+else
+    echo "FAIL  a probe sent other headers: $(grep '^headers ' "$W/requests" | sort -u | tr '\n' ' ')"
+fi
 INNER
 out=$(sudo -n -E unshare -n -m --propagation private -- sh "$W/inner.sh" "$W" "$WINE" "$WINESERVER" "$(id -u)" "$(id -g)" "$(id -un)" "$HOME")
 printf '%s\n' "$out"

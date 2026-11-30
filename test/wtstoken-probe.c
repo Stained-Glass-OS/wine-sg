@@ -4,7 +4,10 @@
  *   query N     WTSQueryUserToken(N) (N = "cur" for WTS_CURRENT_SESSION,
  *               "console" for WTSGetActiveConsoleSessionId's, 5964):
  *               "QUERY 1 <user SID> <session> <type>" or "QUERY 0 <error>"
- *   console     "CONSOLE <WTSGetActiveConsoleSessionId>" */
+ *   console     "CONSOLE <WTSGetActiveConsoleSessionId>"
+ *   active      "ACTIVE <session>": the session WTSEnumerateSessions lists as WTSActive (none: 0xffffffff);
+ *               "query active" asks for its token -- the other way a service finds the person at the
+ *               console (decide1, ledger i0834) */
 #include <windows.h>
 #include <wtsapi32.h>
 #include <sddl.h>
@@ -30,6 +33,22 @@ int main( int argc, char **argv )
     {
         printf( "CONSOLE %lu\n", WTSGetActiveConsoleSessionId() );
         return 0;
+    }
+    if (!strcmp( argv[1], "active" ) || (!strcmp( argv[1], "query" ) && argc > 2 && !strcmp( argv[2], "active" )))
+    {
+        WTS_SESSION_INFOA *info = NULL;
+        DWORD count = 0, i, active = 0xffffffff;
+        if (WTSEnumerateSessionsA( WTS_CURRENT_SERVER_HANDLE, 0, 1, &info, &count ))
+        {
+            for (i = 0; i < count; i++) if (info[i].State == WTSActive) { active = info[i].SessionId; break; }
+            WTSFreeMemory( info );
+        }
+        if (!strcmp( argv[1], "active" ))
+        {
+            printf( "ACTIVE %lu\n", active );
+            return 0;
+        }
+        snprintf( argv[2] = malloc( 16 ), 16, "%lu", active );
     }
     if (!strcmp( argv[1], "query" ) && argc > 2)
     {
