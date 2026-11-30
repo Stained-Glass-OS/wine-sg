@@ -1,3 +1,4 @@
+#include <string.h>
 /* UI ribbon framework object model and the image factory (patch 3579). */
 #define COBJMACROS
 #include <windows.h>
@@ -81,7 +82,7 @@ static void pump(DWORD ms)
     }
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static const PROPERTYKEY key = { { 0x12345678, 0x1234, 0x1234, { 1, 2, 3, 4, 5, 6, 7, 8 } }, 7 };
     IUIFramework *fw;
@@ -99,8 +100,15 @@ int main(void)
     app.handler.iface.lpVtbl = &h_vtbl;
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 
+    /* 9309: while the markup is not drawn, the framework is not offered (a program falls back to its
+     * menus and toolbars, as on a system without the Windows Ribbon): the gate reads FRAMEWORK and
+     * runs the object model below only with "objectmodel" (the framework built offered: mutant
+     * SG_MUTANT_RIBBON_AVAILABLE) */
     hr = CoCreateInstance(&CLSID_UIRibbonFramework, NULL, CLSCTX_INPROC_SERVER, &IID_IUIFramework, (void **)&fw);
-    if (FAILED(hr)) { printf("FAIL  no UIRibbonFramework (%#lx)\nRESULT: FAIL\n", hr); return 1; }
+    printf("FRAMEWORK %#lx\n", hr);
+    if (SUCCEEDED(hr) && (argc < 2 || strcmp(argv[1], "objectmodel"))) { IUIFramework_Release(fw); goto image_factory; }
+    if (FAILED(hr) && argc > 1 && !strcmp(argv[1], "objectmodel")) { printf("FAIL  no UIRibbonFramework (%#lx)\nRESULT: FAIL\n", hr); return 1; }
+    if (FAILED(hr)) goto image_factory;
     hwnd = CreateWindowW(L"static", L"ribbon host", WS_OVERLAPPEDWINDOW, 0, 0, 400, 300, NULL, NULL, NULL, NULL);
 
     check(IUIFramework_Initialize(fw, NULL, &app.iface) == E_INVALIDARG, "Initialize without window");
@@ -164,6 +172,8 @@ int main(void)
     check(view_destroy == 1, "OnViewChanged(DESTROY)");
     check(IUIFramework_Destroy(fw) == E_UNEXPECTED, "Destroy twice");
     IUIFramework_Release(fw);
+
+image_factory:
 
     /* images */
     hr = CoCreateInstance(&CLSID_UIRibbonImageFromBitmapFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IUIImageFromBitmap, (void **)&factory);
