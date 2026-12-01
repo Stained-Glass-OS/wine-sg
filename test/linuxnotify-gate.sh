@@ -11,9 +11,11 @@
 #     earlier one (SgActivateNotification with its arguments): ACT n <key>;
 #   - the same number again replaces it (one toast on screen, one history entry);
 #   - HIDE: it goes; the input's end ends the host.
+#   - the host's (rundll32's) window answers messages while it waits for input: signing out
+#     asks every top-level window first, and stopped at "Waiting for Program" on it (upgrade1).
 #
 #   WINE=/opt/wine-sg/bin/wine test/linuxnotify-gate.sh
-#   mutant: SG_MUTANT_LINUX_NOTE_NO_ANSWER (dlls/windows.ui/toast.c)
+#   mutants: SG_MUTANT_LINUX_NOTE_NO_ANSWER, SG_MUTANT_LINUX_NOTE_READ_ON_UI_THREAD (dlls/windows.ui/toast.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -55,6 +57,10 @@ HP=$!
 exec 3<> "$T/in"   # read-write: never blocks, even if the host is gone
 i=0; while ! grep -q READY "$T/out" 2>/dev/null && [ $i -lt 60 ]; do sleep 0.5; i=$((i + 1)); done
 grep -q READY "$T/out" && pass "the host starts (READY)" || fail "no READY: $(cat "$T/out")"
+sleep 1
+ans=$(probe answers)
+case "$ans" in "answers="[1-9]*" hung=0") pass "the host's window answers messages while it waits ($ans)" ;;
+    *) fail "the host's window does not answer: $ans (signing out waits on it)" ;; esac
 TAB=$(printf '\t')
 X1='<toast launch="default"><visual><binding template="ToastGeneric"><text>New mail</text><text>From Ann</text></binding></visual><actions><action content="Reply" arguments="reply"/></actions></toast>'
 printf 'SHOW 1\tSG.LinuxApp.org.gate.Mail\tThunderbird\t%s\n' "$X1" >&3
