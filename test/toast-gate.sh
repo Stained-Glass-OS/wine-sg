@@ -9,7 +9,9 @@
 # playing the person.
 #
 # Every toast is kept in the notification history sg-shell's notification
-# centre lists (0815, mutant SG_MUTANT_NO_NOTIFICATION_HISTORY).
+# centre lists (0815, mutant SG_MUTANT_NO_NOTIFICATION_HISTORY). A program that sent one is a
+# sender in Settings > Notifications, and toasts play the sound scheme's notification sound unless
+# turned off (8653, mutant SG_MUTANT_TOAST_SILENT).
 #
 #   WINE=/opt/wine-sg/bin/wine test/toast-gate.sh
 set -u
@@ -44,7 +46,7 @@ i=0; while ! xdpyinfo >/dev/null 2>&1 && [ $i -lt 20 ]; do sleep 0.25; i=$((i + 
 DISPLAY= timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 
-out=$(timeout -s KILL 180 "$WINE" "$T/toast-probe.exe" 2>/dev/null </dev/null | tr -d '\r')
+out=$(WINEDEBUG=trace+ui timeout -s KILL 180 "$WINE" "$T/toast-probe.exe" 2>"$T/trace" </dev/null | tr -d '\r')
 printf '%s\n' "$out" | sed 's/^/      /'
 has() { printf '%s\n' "$out" | grep -Eq "^$1"; }
 check() { if has "$1"; then pass "$2"; else fail "$2 ($(printf '%s\n' "$out" | grep "^${1%%=*}=" | head -1))"; fi; }
@@ -70,6 +72,18 @@ check 'sta_event=1 on_own_thread=1' "a single-threaded apartment gets its events
 check 'replaced=1'        "a toast with the same tag replaces the one on screen"
 check 'badxml=1'          "malformed XML is refused"
 check 'done=1'            "the probe ran to the end"
+# Settings > Notifications (8653): the program is one of the senders, and its toasts play the
+# scheme's notification sound -- unless notifications may not play sounds
+"$WINE" reg query 'HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' 2>/dev/null | tr -d '\r' \
+    | grep -q 'Notifications\\Settings\\.' && pass "a program that sent a toast is one of Settings' senders (Notifications\\Settings\\<app>)" \
+    || fail "no sender recorded under Notifications\\Settings"
+grep -q 'playing L"Notification.Default"' "$T/trace" && pass "a toast plays the sound scheme's Notification.Default" \
+    || fail "no toast sound: $(grep -c playing "$T/trace") playing lines"
+"$WINE" reg add 'HKCU\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings' /v NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND \
+    /t REG_DWORD /d 0 /f >/dev/null 2>&1
+WINEDEBUG=trace+ui timeout -s KILL 180 "$WINE" "$T/toast-probe.exe" >/dev/null 2>"$T/trace2" </dev/null
+grep -q 'playing L"' "$T/trace2" && fail "notification sounds off, yet a toast played one" \
+    || pass "Allow notifications to play sounds off: no sound"
 # the notification centre's history (0815): every toast shown, newest 50
 hist=$("$WINE" reg query 'HKCU\Software\Stained Glass\Notifications\History' /s 2>/dev/null | tr -d '\r')
 printf '%s\n' "$hist" | grep -q 'Title.*REG_SZ.*Probe title' && printf '%s\n' "$hist" | grep -q 'Title.*REG_SZ.*Loaded title' \
