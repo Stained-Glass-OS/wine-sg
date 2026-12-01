@@ -43,7 +43,7 @@ export WINEPREFIX="$W/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;w
 me timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 K='HKLM\System\CurrentControlSet\Services\NlaSvc\Parameters\Internet'
 me "$WINE" reg add "$K" /v ActiveWebProbeHost /d 127.0.0.1 /f >/dev/null 2>&1
-# active probing is off by default until the probe host is decided (main, 2026-11-28): on for the gate
+# active probing is on by default (8751); set here as well, so the gate does not depend on it
 me "$WINE" reg add "$K" /v EnableActiveProbing /t REG_DWORD /d 1 /f >/dev/null 2>&1
 me "$WINESERVER" -k; me "$WINESERVER" -w
 cp "$W/probe.exe" "$WINEPREFIX/drive_c/"
