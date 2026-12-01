@@ -30,6 +30,8 @@ cp "$T/rundlg-probe.exe" "$C/"
 mkdir -p "$C/Program Files/Arg Probe"; cp "$T/rundlg-probe.exe" "$C/Program Files/Arg Probe/argprobe.exe"
 # a program known by its name through App Paths, as installers register them (Windows' Run box finds those)
 "$WINE" reg add 'HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\rundlg-probe.exe' /ve /d 'C:\rundlg-probe.exe' /f >/dev/null 2>&1
+# i0856: Firefox's own App Paths entry is a quoted path ("firefox C:\users\...\video.html" gave "Path not found.")
+"$WINE" reg add 'HKLM\Software\Microsoft\Windows\CurrentVersion\App Paths\argfox.exe' /ve /d '"C:\Program Files\Arg Probe\argprobe.exe"' /f >/dev/null 2>&1
 run() { timeout -s KILL 60 "$WINE" 'C:\rundlg-probe.exe' run "$1" 2>/dev/null | tr -d '\r'; sleep 2; }
 out() { { tr -d '\r' < "$C/$1"; } 2>/dev/null | tr '\n' '|'; }
 # the person's profile folder, as Windows' Run box starts what it runs
@@ -40,6 +42,10 @@ r=$(run 'cmd /c cd > C:\cwd.txt')
     || fail "cmd with parameters: $r; cwd.txt '$(out cwd.txt)' (want $prof)"
 r=$(run 'rundlg-probe args C:\a1.txt one two')
 [ "$r" = ran ] && [ "$(out a1.txt)" = "cwd=$prof|arg=one|arg=two|" ] && pass "a program by its App Paths name, two parameters" || fail "by name: $r; '$(out a1.txt)'"
+r=$(run 'rundlg-probe args C:\a6.txt C:\users\someone\m3\video.html')
+[ "$r" = ran ] && [ "$(out a6.txt)" = "cwd=$prof|arg=C:\\users\\someone\\m3\\video.html|" ] && pass "a program by its App Paths name and a file path (i0856)" || fail "App Paths + file (i0856): $r; '$(out a6.txt)'"
+r=$(run 'argfox args C:\a5.txt C:\users\someone\m3\video.html')
+[ "$r" = ran ] && [ "$(out a5.txt)" = "cwd=$prof|arg=C:\\users\\someone\\m3\\video.html|" ] && pass "a program by its quoted App Paths path and a file path (i0856)" || fail "quoted App Paths + file (i0856): $r; '$(out a5.txt)'"
 r=$(run 'C:\Program Files\Arg Probe\argprobe.exe args C:\a2.txt x')
 [ "$r" = ran ] && [ "$(out a2.txt)" = "cwd=$prof|arg=x|" ] && pass "an unquoted path with spaces, then its parameters" || fail "unquoted path: $r; '$(out a2.txt)'"
 r=$(run '"C:\Program Files\Arg Probe\argprobe.exe" args C:\a3.txt "q r"')
@@ -50,6 +56,13 @@ r=$(run 'cmd')
 [ "$r" = ran ] && pass "a bare program still runs (cmd)" || fail "bare cmd: $r"
 r=$(run 'C:\nosuch\thing.exe arg')
 case "$r" in error=*) pass "a program that is not there: an error box, the Run box stays ($r)" ;; *) fail "missing program: $r" ;; esac
+# i1311 (GitHub #24): where the box opens -- the bottom left of the display's work area, 20 px in
+# from the left and up from the taskbar, as Windows puts it (it opened in the top left corner)
+p=$(timeout -s KILL 60 "$WINE" 'C:\rundlg-probe.exe' pos 2>/dev/null | tr -d '\r')
+set -- $(printf '%s\n' "$p" | sed -n 's/^box=\([-0-9]*\),\([-0-9]*\),\([-0-9]*\),\([-0-9]*\) work=\([-0-9]*\),\([-0-9]*\),\([-0-9]*\),\([-0-9]*\)$/\1 \2 \3 \4 \5 \6 \7 \8/p')
+if [ $# -eq 8 ] && [ "$1" -eq $(($5 + 20)) ] && [ "$4" -eq $(($8 - 20)) ]; then
+    pass "the box opens at the bottom left of the work area, 20 px in and up ($p)"
+else fail "where the box opens: '$p' (want left = work left + 20, bottom = work bottom - 20)"; fi
 "$WINESERVER" -k 2>/dev/null; "$WINESERVER" -w 2>/dev/null
 sg_kill_prefix "$WINEPREFIX"
 [ $RC = 0 ] && echo "rundlg-gate: all PASS" || echo "rundlg-gate: FAIL"

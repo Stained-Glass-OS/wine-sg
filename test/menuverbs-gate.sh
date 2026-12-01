@@ -43,6 +43,9 @@ REGEDIT4
 [HKEY_CLASSES_ROOT\SGV.File\shell\open\command]
 @="C:\\args.exe own \"%1\""
 
+[HKEY_CLASSES_ROOT\SGV.File\shell\printto\command]
+@="C:\\args.exe printto \"%1\" \"%2\""
+
 [HKEY_CLASSES_ROOT\*\shell\SGStar]
 @="SG Star Verb"
 
@@ -128,8 +131,9 @@ out=$(run 'C:\w\note.sgv')
     && pass "a file's menu has the *, SystemFileAssociations and AllFilesystemObjects verbs (a verb of two of them once)" \
     || fail "file verbs: $(printf '%s\n' "$out" | grep -E 'SG ' | tr '\n' '|')"
 [ "$(cnt 'item SG Shift Verb')" = 0 ] && [ "$(cnt 'item SG Off Verb')" = 0 ] && [ "$(cnt 'item SG Dir Verb')" = 0 ] \
-    && pass "...not an Extended verb (no Shift), a LegacyDisable one, or a folder's" \
-    || fail "hidden verbs shown: $(printf '%s\n' "$out" | grep -E 'Shift|Off|Dir' | tr '\n' '|')"
+    && [ "$(printf '%s\n' "$out" | grep -ci 'printto')" = 0 ] \
+    && pass "...not an Extended verb (no Shift), a LegacyDisable one, a folder's, or printto (programs' only, 9032)" \
+    || fail "hidden verbs shown: $(printf '%s\n' "$out" | grep -iE 'Shift|Off|Dir|printto' | tr '\n' '|')"
 printf '%s\n' "$out" | grep -A4 -x 'item SG Cascade >' | tr '\n' '|' | grep -q '^item SG Cascade >|sub SG One|subsep|sub SG Two|' \
     && pass "a SubCommands cascade: a submenu of the CommandStore's verbs, with CommandFlags' separator" \
     || fail "cascade: $(printf '%s\n' "$out" | grep -A4 'SG Cascade' | tr '\n' '|')"

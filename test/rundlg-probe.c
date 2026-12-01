@@ -2,6 +2,8 @@
  *   rundlg-probe run TEXT    opens the Run box (shell32 RunFileDlg, as Win+R), types TEXT and presses OK;
  *                            prints "ran" when the box closed (it started what was typed) or
  *                            "error=<the message box's text>" (and closes the box)
+ *   rundlg-probe pos         (i1311) with a work area of the main display that leaves 60 px on the left and
+ *                            100 px at the bottom, opens the Run box: prints "box=L,T,R,B work=L,T,R,B"
  *   rundlg-probe args OUT ARGS...  (the program run) writes its working folder and arguments to OUT */
 #include <windows.h>
 #include <stdio.h>
@@ -41,6 +43,32 @@ int wmain( int argc, WCHAR **argv )
         fwprintf( f, L"cwd=%ls\n", cwd );
         for (i = 3; i < argc; i++) fwprintf( f, L"arg=%ls\n", argv[i] );
         fclose( f );
+        return 0;
+    }
+    if (argc >= 2 && !lstrcmpW( argv[1], L"pos" ))
+    {
+        MONITORINFO mi = { sizeof(mi) };
+        POINT origin = { 0, 0 };
+        RECT work, box;
+        HANDLE th;
+        HWND w = NULL;
+        int i;
+
+        GetMonitorInfoW( MonitorFromPoint( origin, MONITOR_DEFAULTTOPRIMARY ), &mi );
+        work = mi.rcMonitor;
+        work.left += 60; work.bottom -= 100;
+        SystemParametersInfoW( SPI_SETWORKAREA, 0, &work, 0 );
+        GetMonitorInfoW( MonitorFromPoint( origin, MONITOR_DEFAULTTOPRIMARY ), &mi );
+        th = CreateThread( NULL, 0, run_box, NULL, 0, NULL );
+        for (i = 0; i < 100 && !(w = find_box( NULL )); i++) Sleep( 100 );
+        if (!w) { printf( "nobox\n" ); return 1; }
+        Sleep( 300 );
+        GetWindowRect( w, &box );
+        printf( "box=%ld,%ld,%ld,%ld work=%ld,%ld,%ld,%ld\n", box.left, box.top, box.right, box.bottom,
+                mi.rcWork.left, mi.rcWork.top, mi.rcWork.right, mi.rcWork.bottom );
+        PostMessageW( w, WM_COMMAND, IDCANCEL, 0 );
+        WaitForSingleObject( th, 5000 );
+        SystemParametersInfoW( SPI_SETWORKAREA, 0, &mi.rcMonitor, 0 );
         return 0;
     }
     if (argc >= 3 && !lstrcmpW( argv[1], L"run" ))

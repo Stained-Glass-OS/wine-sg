@@ -19,8 +19,8 @@ for t in Xvfb import convert "$MINGW" cc; do command -v "$t" >/dev/null || { ech
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
 T=$(mktemp -d /var/tmp/sg-topbar.XXXXXX); XP=
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" WINESERVER
-trap '"$WINESERVER" -k 2>/dev/null; [ -n "$XP" ] && kill "$XP" 2>/dev/null; rm -rf "$T"' EXIT INT TERM
-"$MINGW" -O2 -mwindows -o "$T/topbar-probe.exe" "$HERE/topbar-probe.c" -lgdi32 -luser32 || { echo "FAIL  probe did not build"; exit 1; }
+trap '"$WINESERVER" -k 2>/dev/null; sg_kill_prefix "$WINEPREFIX"; [ -n "$XP" ] && kill "$XP" 2>/dev/null; rm -rf "$T"' EXIT INT TERM
+"$MINGW" -O2 -mwindows -o "$T/topbar-probe.exe" "$HERE/topbar-probe.c" -lgdi32 -luser32 -lole32 -luuid || { echo "FAIL  probe did not build"; exit 1; }
 cc -O2 -o "$T/stack-watch" "$HERE/stack-watch.c" -lX11 || { echo "SKIP: stack-watch needs libX11 headers"; exit 77; }
 Xvfb -displayfd 3 -screen 0 1024x700x24 -nolisten tcp 3>"$T/display" >/dev/null 2>&1 & XP=$!
 i=0; while [ ! -s "$T/display" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
@@ -43,6 +43,12 @@ BAR=$(px bar 400 690)
 sleep 3; import -window root "$T/window.png"; wait $P
 "$WINE" 'C:\topbar-probe.exe' full >/dev/null 2>&1 & P=$!
 sleep 3; import -window root "$T/full.png"; wait $P
+# i0855: an ordinary window made full screen as Chrome does it (styles off, moved over the
+# monitor without a change of order or activation), with and without MarkFullscreenWindow
+"$WINE" 'C:\topbar-probe.exe' chrome >/dev/null 2>&1 & P=$!
+sleep 4.5; import -window root "$T/chrome.png"; wait $P
+"$WINE" 'C:\topbar-probe.exe' chrome-nomark >/dev/null 2>&1 & P=$!
+sleep 4.5; import -window root "$T/chromenm.png"; wait $P
 # switching windows (the foreground taking turns, as the taskbar switches
 # them): the red one must never show where the bar is, not for a frame (0604)
 "$WINE" 'C:\topbar-probe.exe' flip >/dev/null 2>&1 & P=$!
@@ -54,6 +60,7 @@ sleep 0.8; FLIP=$("$T/stack-watch" 2400); wait $P
 "$WINE" 'C:\topbar-probe.exe' close >/dev/null 2>&1 & P=$!
 sleep 0.8; CLOSE=$("$T/stack-watch" 3800); import -window root "$T/close.png"; wait $P
 C=$(px close 400 690)
+CH=$(px chrome 400 690); CN=$(px chromenm 400 690)
 W=$(px window 400 690); A=$(px window 400 500); F=$(px full 400 690)
 echo "      taskbar $BAR; window over it: bar $W, window $A; full screen: bar $F"
 rc=0
@@ -62,6 +69,10 @@ rc=0
     || { echo "FAIL  a window went over the taskbar ($W, taskbar $BAR)"; rc=1; }
 [ "$F" = "0,255,0" ] && echo "PASS  a full-screen window in the foreground covers the taskbar" \
     || { echo "FAIL  the taskbar is over the full-screen window ($F)"; rc=1; }
+[ "$CH" = "0,255,0" ] && echo "PASS  a window made full screen as Chrome does, marked full screen, covers the taskbar (i0855)" \
+    || { echo "FAIL  the taskbar is over a window made full screen as Chrome does ($CH)"; rc=1; }
+[ "$CN" = "0,255,0" ] && echo "PASS  a window made full screen as Chrome does, unmarked, covers the taskbar (i0855)" \
+    || { echo "FAIL  the taskbar is over an unmarked window made full screen as Chrome does ($CN)"; rc=1; }
 set -- $FLIP
 [ "${2:-0}" -gt 5 ] && [ "${1:-1}" = 0 ] && echo "PASS  switching windows never stacks one over the taskbar, not for a moment ($2 restacks)" \
     || { echo "FAIL  a window was stacked over the taskbar while switching (${1:-?} times of ${2:-?} restacks)"; rc=1; }
