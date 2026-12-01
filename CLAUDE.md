@@ -3509,7 +3509,7 @@ never be submitted upstream. Keep it that way.
   desktop ("shell - Wine Desktop, pane"). The framework is the `item_*`
   members of `win_class_vtbl` (`client_item()`). Tree views are outlines whose
   items carry the tree view's own child ids (`item_valid`; ids from
-  `TVM_MAPHTREEITEMTOACCID`, 9357). Menus (#32768) are not done yet.
+  `TVM_MAPHTREEITEMTOACCID`, 9357). Menus (#32768): 9364.
 - **9357 user32/comctl32**: EVENT_OBJECT_FOCUS for the item a list box's
   caret moves to by the keyboard, for a list view's focused item (and when it
   gets the focus), and a tree view's selected item by its own child id: each
@@ -3536,3 +3536,35 @@ never be submitted upstream. Keep it that way.
   SG_MUTANT_LB_NO_CARET_EVENT, SG_MUTANT_LV_NO_FOCUS_EVENT, SG_MUTANT_TV_NO_FOCUS_EVENT),
   `test/accessdefaults-gate.sh` (SG_MUTANT_ACCESS_ZERO_DEFAULTS); the keys are
   sg-shell's `test/narrator-check.sh` and `test/contrast-check.sh`.
+
+## `patches/sg/9361`-`9367`: settings across processes, menus, the command bar, high contrast (access2)
+
+- **9361 win32u**: each process caches a setting when it first reads it
+  (`hdr.loaded`); Wine never looked again, so a program running when Settings
+  turned high contrast on kept "off" until restarted. A *sent*
+  WM_SETTINGCHANGE carrying the SPI_SET* (message.c, beside
+  `reload_sys_colors`) runs `reload_sysparam(action)`: the access structures,
+  caret width, focus border, MINANIMATE, USERPREFERENCESMASK. Add an SPI here
+  when a program must follow another's change. Gate `test/spireload-gate.sh`.
+- **9362 / 9366 explorer**: the taskbar and File Explorer in high contrast
+  (system colours only). In File Explorer `FE_HC_HOT` (an impossible
+  COLORREF) as hot/pressed/selected makes `fill()` frame in COLOR_HIGHLIGHT
+  instead, so text stays WINDOWTEXT on WINDOW; never `blend()` it.
+- **9363 explorer**: the command bar is keyboard-reachable (Tab/F6 ring:
+  command bar, search, navigation pane, folder) and has its own IAccessible
+  (`cmd_acc_*`, tool bar of push/menu buttons; Enter/Space are posted
+  (WM_APP+9) so the key's WM_CHAR is handled first).
+- **9364 win32u/user32/oleacc**: menu WinEvents (MENUPOPUPSTART/END,
+  MENUSTART/END, the selected item's EVENT_OBJECT_FOCUS) and oleacc's #32768
+  proxy (`menu_vtbl`, `item_role_of` for separators). **Wine's menus are per
+  process**: oleacc in another process cannot read them, so user32's
+  PopupMenuWndProc answers WM_GETOBJECT(OBJID_CLIENT) with
+  CreateStdAccessibleObject made in the menu's own process (oleacc loaded on
+  demand). Owner-drawn items need MIIM_STRING too to have a name (sg-start).
+- **9365 user32/comctl32/riched20**: carets SPI_GETCARETWIDTH wide (1-20).
+- **9367 explorer**: Win+T / Win+B (9025) raise EVENT_OBJECT_FOCUS on the
+  button/icon; notification icons answer OBJID_QUERYCLASSNAMEIDX as buttons
+  and WM_GETTEXT with their tooltip.
+- Gates: `test/cmdbaracc-gate.sh`, `test/menuacc-gate.sh`,
+  `test/taskbaracc-gate.sh` (probe `test/accprobe.c` -- not `a11y-probe.c`,
+  which is the Magnifier gate's).
