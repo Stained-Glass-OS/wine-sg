@@ -1,13 +1,17 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# A file's Properties, General page (patches/sg/8315; ledger i1315): as Windows writes them,
+# A file's Properties, General page (patches/sg/8315, 8317; ledger i1315): as Windows writes them,
 #   Size:          "4.00 KB (4,100 bytes)"  (was "4.00 KB")
 #   Size on disk:  the space the file takes on its volume, "8.00 KB (8,192 bytes)" (was missing)
 #   Open with:     the program's name from its version resource -- "Notepad" for a .txt file
 #                  (notepad.exe had no version resource: it said "notepad.exe")
+#   a folder:      Size, Size on disk and "Contains: 4 Files, 1 Folders", counted (was "(unknown)")
+#   Advanced...:   Advanced Attributes -- indexing (kept with the file, as attrib +i) applied with the
+#                  page; archiving shown (our file systems keep no archive flag)
 # test/propgeneral-probe.c reads the page's fields.
 #   WINE=/opt/wine-sg/bin/wine test/propgeneral-gate.sh
-# Mutant: SG_MUTANT_PROPS_NO_DISK_SIZE (dlls/shell32/shlview_cmenu.c).
+# Mutants: SG_MUTANT_PROPS_NO_DISK_SIZE, SG_MUTANT_PROPS_NO_FOLDER_COUNT (dlls/shell32/shlview_cmenu.c),
+# SG_MUTANT_NO_INDEX_ATTRIB (dlls/ntdll/unix/file.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -38,5 +42,21 @@ want=$(printf '%d' "$alloc" | sed ':a;s/\B[0-9]\{3\}\>/,&/;ta')
 case "$(v disksize)" in *"($want bytes)") pass "Size on disk: the space it takes on its volume ($(v disksize))" ;;
     *) fail "Size on disk: '$(v disksize)' (want ... ($want bytes))" ;; esac
 [ "$(v openwith)" = Notepad ] && pass "Open with: Notepad, the program's name" || fail "Open with: '$(v openwith)'"
+# a folder: counted in the background (4 files, one of them in a subfolder)
+mkdir -p "$C/gfolder/sub"; head -c 10 /dev/zero > "$C/gfolder/a.bin"; head -c 5000 /dev/zero > "$C/gfolder/b.bin"
+: > "$C/gfolder/c.bin"; head -c 100 /dev/zero > "$C/gfolder/sub/d.bin"
+o=$(timeout -s KILL 90 "$WINE" 'C:\propgeneral-probe.exe' 'C:\gfolder' 2>/dev/null | tr -d '\r')
+echo "$o" | sed 's/^/      /'
+[ "$(v contains)" = "4 Files, 1 Folders" ] && [ "$(v size)" = "4.99 KB (5,110 bytes)" ] \
+    && pass "a folder: Contains 4 Files, 1 Folders; Size 4.99 KB (5,110 bytes), counted below it" || fail "folder: contains '$(v contains)' size '$(v size)'"
+case "$(v disksize)" in *" bytes)") pass "...and its Size on disk ($(v disksize))" ;; *) fail "folder size on disk: '$(v disksize)'" ;; esac
+# Advanced...: archiving and indexing, applied with the page
+echo x > "$C/adv.txt"
+o=$(timeout -s KILL 90 "$WINE" 'C:\propgeneral-probe.exe' 'C:\adv.txt' advanced 2>/dev/null | tr -d '\r')
+echo "$o" | sed 's/^/      /'
+a=$(printf '%s\n' "$o" | sed -n 's/^attrs=//p')
+if [ -n "$a" ] && [ $(( a & 0x2000 )) != 0 ]; then
+    pass "Advanced Attributes: indexing unticked, applied and kept (attributes $a: FILE_ATTRIBUTE_NOT_CONTENT_INDEXED)"
+else fail "Advanced: $(printf '%s' "$o" | tr '\n' '|')"; fi
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"
