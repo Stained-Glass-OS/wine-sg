@@ -1,7 +1,8 @@
 /* The list view's info tip (patches/sg/8316, 8319), run by test/infotip-gate.sh: the tip shown on
  * hovering lets the mouse through (HTTRANSPARENT), and a right click (the context menu), a left
  * click, a key or scrolling ends it -- it stayed over the menu and covered its items -- and it shows
- * only while the list's window is active. */
+ * only while the list's window is active; each item's tip shows that item's text (8337: every
+ * tip showed the first one's), and none shows while a context menu is open. */
 #include <windows.h>
 #include <commctrl.h>
 #include <stdio.h>
@@ -18,12 +19,29 @@ static void check(int ok, const char *what)
     if (!ok) failures++;
 }
 
+static HWND menu_list;
+static LPARAM menu_at;
+static int menu_checked, menu_tip_shown;
+
 static LRESULT CALLBACK parent_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
+    if (msg == WM_TIMER && wp == 77)
+    {
+        /* inside the context menu's loop: a hover that comes due now shows no tip */
+        HWND tip;
+        KillTimer(hwnd, 77);
+        SendMessageW(menu_list, WM_MOUSEMOVE, 0, menu_at);
+        SendMessageW(menu_list, WM_MOUSEHOVER, 0, menu_at);
+        tip = (HWND)SendMessageW(menu_list, LVM_GETTOOLTIPS, 0, 0);
+        menu_tip_shown = tip && IsWindowVisible(tip);
+        menu_checked = 1;
+        EndMenu();
+        return 0;
+    }
     if (msg == WM_NOTIFY && ((NMHDR *)lp)->code == LVN_GETINFOTIPW)
     {
         NMLVGETINFOTIPW *tip = (NMLVGETINFOTIPW *)lp;
-        lstrcpynW(tip->pszText, L"Type: Text Document", tip->cchTextMax);
+        wsprintfW(tip->pszText, L"Type: Text Document %d", tip->iItem);
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -90,6 +108,46 @@ int main(void)
         pump();
         check(!IsWindowVisible(tip), enders[i].what);
         SendMessageW(list, WM_MOUSELEAVE, 0, 0);
+    }
+    /* each item its own text: the first item's tip, then the second's */
+    {
+        WCHAR buf[128] = L"";
+        TTTOOLINFOW ti = { sizeof(ti) };
+        RECT r2;
+        LPARAM at2;
+
+        ListView_GetItemRect(list, 1, &r2, LVIR_LABEL);
+        at2 = MAKELPARAM((r2.left + r2.right) / 2, (r2.top + r2.bottom) / 2);
+        SendMessageW(list, WM_MOUSEMOVE, 0, at);
+        SendMessageW(list, WM_MOUSEHOVER, 0, at);
+        pump();
+        SendMessageW(list, WM_MOUSEMOVE, 0, at2);
+        SendMessageW(list, WM_MOUSEHOVER, 0, at2);
+        pump();
+        tip = (HWND)SendMessageW(list, LVM_GETTOOLTIPS, 0, 0);
+        ti.lpszText = buf;
+        if (tip) SendMessageW(tip, TTM_ENUMTOOLSW, 0, (LPARAM)&ti);
+        printf("      second item's tip: %ls\n", buf);
+        check(tip && IsWindowVisible(tip) && !lstrcmpW(buf, L"Type: Text Document 1"),
+              "the second item's tip has the second item's text");
+        SendMessageW(list, WM_MOUSELEAVE, 0, 0);
+        pump();
+    }
+    /* a context menu open: no tip over it */
+    {
+        HMENU menu = CreatePopupMenu();
+        AppendMenuW(menu, MF_STRING, 1, L"Open");
+        AppendMenuW(menu, MF_STRING, 2, L"Properties");
+        SetForegroundWindow(parent);
+        pump();
+        menu_list = list;
+        menu_at = at;
+        SetTimer(parent, 77, 200, NULL);
+        TrackPopupMenu(menu, TPM_RETURNCMD, 300, 300, 0, parent, NULL);
+        DestroyMenu(menu);
+        check(menu_checked && !menu_tip_shown, "with a context menu open, hovering shows no tip over it");
+        SendMessageW(list, WM_MOUSELEAVE, 0, 0);
+        pump();
     }
     /* another window active (a dialog the list's window opened): no tip */
     {

@@ -8,7 +8,8 @@
 # under Xvfb.
 #
 #   WINE=/opt/wine-sg/bin/wine test/infotip-gate.sh
-# Mutants: SG_MUTANT_INFOTIP_STAYS, SG_MUTANT_INFOTIP_INACTIVE, SG_MUTANT_INFOTIP_TAKES_CLICKS
+# Mutants: SG_MUTANT_INFOTIP_STAYS, SG_MUTANT_INFOTIP_INACTIVE, SG_MUTANT_INFOTIP_TAKES_CLICKS,
+# SG_MUTANT_INFOTIP_STALE_TEXT, SG_MUTANT_INFOTIP_IN_MENU (8337: every tip showed the first item's text; a tip came up over the context menu; ledger i1433)
 # (dlls/comctl32/listview.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
