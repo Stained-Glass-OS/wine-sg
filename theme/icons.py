@@ -142,6 +142,28 @@ def reg_file(size):
     return page(size) + blocks
 
 
+def gear(cx, cy, r, sw, teeth=8):
+    """a cog in the accent: square teeth round a ring, a page-white hole"""
+    import math
+    inner = r * 0.74
+    pts = []
+    for i in range(teeth * 4):
+        a = 2 * math.pi * (i - 0.5) / (teeth * 4)
+        rr = r if (i // 2) % 2 == 0 else inner
+        pts.append(f"{cx + rr * math.cos(a):.2f},{cy + rr * math.sin(a):.2f}")
+    return (f'<polygon points="{" ".join(pts)}" fill="{KEY}" stroke="{KEY_DARK}" stroke-width="{sw:.2f}" '
+            f'stroke-linejoin="round"/><circle cx="{cx}" cy="{cy}" r="{r * 0.32:.2f}" fill="{PAGE}" '
+            f'stroke="{KEY_DARK}" stroke-width="{sw:.2f}"/>')
+
+
+def library_file(size):
+    """an application extension (.dll, IDI_SHELL_LIBRARY_FILE 154): a page with a cog, as Windows
+    marks a program's parts (wine-sg 8342; our own drawing)"""
+    sw = px(size, stroke_px(size))
+    r = 24 if size >= 24 else 28
+    return page(size) + gear(51, 62, r, sw)
+
+
 SCREEN = KEY
 BEZEL = "#2B2B2B"
 
@@ -456,6 +478,7 @@ ICONS = {
     "dlls/shell32/resources/favorites.svg": favorites,
     "programs/explorer/explorer.svg": file_explorer,
     "programs/regedit/regfile.svg": reg_file,
+    "dlls/shell32/resources/sg_library.svg": library_file,
     "dlls/user32/resources/oic_winlogo.svg": winlogo,
     "dlls/user32/resources/oic_sample.svg": application,
     **MSGBOX_ICONS,
