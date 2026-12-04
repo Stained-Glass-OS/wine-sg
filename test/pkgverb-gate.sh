@@ -11,6 +11,8 @@
 #             ("*", ".ext", "Directory"), not a hidden one; sub-commands as a submenu, hidden ones
 #             left out, disabled ones disabled; invoking runs the command with the selected items
 #   removal   after the package is removed the command is gone from the menu
+#   once      a registry verb's ExplorerCommandHandler naming the package's class shows it once (8338;
+#             mutant SG_MUTANT_PKGVERB_TWICE, dlls/shell32/pkgverbs.c)
 #
 #   WINE=/opt/wine-sg/bin/wine test/pkgverb-gate.sh
 set -u
@@ -130,6 +132,13 @@ out=$(run pkgverb-probe.exe menu 'C:\Data\a.txt')
 expect "$out" item "SG Package Verb|enabled" "the context menu of a file shows the package's command for every file"
 lacks "$out" "item=SG Hidden Verb|enabled" "not the command that says it is hidden"
 lacks "$out" "item=SG Package Menu|enabled" "not the command for another file type"
+# 8338: a registry verb naming the same class (ExplorerCommandHandler, as TeraCopy registers both): once
+run reg add 'HKCU\Software\Classes\*\shell\SgDupVerb' /v ExplorerCommandHandler /d "$C1" /f >/dev/null
+out=$(run pkgverb-probe.exe menu 'C:\Data\a.txt')
+[ "$(printf '%s\n' "$out" | grep -cxF 'item=SG Package Verb|enabled')" = 1 ] &&
+    pass "a command both a registry verb and the package give is shown once" ||
+    fail "the command shown $(printf '%s\n' "$out" | grep -cxF 'item=SG Package Verb|enabled') times"
+run reg delete 'HKCU\Software\Classes\*\shell\SgDupVerb' /f >/dev/null
 out=$(run pkgverb-probe.exe menu 'C:\Data\b.sgx')
 expect "$out" item "SG Package Menu|enabled" "a .sgx file's menu shows the command for .sgx"
 expect "$out" sub "Sub A|enabled" "with its sub-commands as a submenu"
