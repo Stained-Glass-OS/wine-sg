@@ -233,11 +233,20 @@ row2() { grep "quick access row: 1 " "$Q" | grep -i "$1\"" | tail -1 | awk '{pri
 set -- $(row2 'Pictures') $(row2 'Desktop')
 if [ $# -eq 4 ]; then
     set -- $(P origin | sed 's/origin=//; s/,/ /') "$@"
-    xdotool mousemove $(($1 + $3)) $(($2 + $4)) mousedown 1; sleep 0.3
-    for s in 1 2 3 4 5 6; do xdotool mousemove $(($1 + $3)) $(($2 + $4 - s * ($4 - $6 + 6) / 6)); sleep 0.15; done
-    sleep 0.5; shot dragging-pin; xdotool mouseup 1; sleep 2
-    order=$("$WINE" reg query 'HKCU\Software\Stained Glass\Explorer\QuickAccess' /v Pinned 2>/dev/null | tr -d '\r' | sed -n 's/.*REG_MULTI_SZ *//p')
+    # (gaps18, ledger i1442) the drag is paced and the new order waited for: on a loaded host the
+    # fixed two seconds ran out before the pane wrote it ("pin order: ''"), on 10.0-1288 as on later
+    # builds; with a quiet host it passed every time
+    xdotool mousemove $(($1 + $3)) $(($2 + $4)) mousedown 1; sleep 0.5
+    for s in 1 2 3 4 5 6; do xdotool mousemove $(($1 + $3)) $(($2 + $4 - s * ($4 - $6 + 6) / 6)); sleep 0.3; done
+    sleep 0.8; shot dragging-pin; xdotool mouseup 1
+    order=""
+    for w in $(seq 20); do
+        sleep 1
+        order=$("$WINE" reg query 'HKCU\Software\Stained Glass\Explorer\QuickAccess' /v Pinned 2>/dev/null | tr -d '\r' | sed -n 's/.*REG_MULTI_SZ *//p')
+        case "$order" in *Pictures*Desktop*) break;; esac
+    done
     case "$order" in *Pictures*Desktop*Downloads*Documents*) pass "dragging the Pictures pin above Desktop reorders the pins";; *) fail "pin order: '$order'";; esac
+    for w in $(seq 10); do grep -q 'quick access pin order 0: L".*Pictures"' "$Q" && break; sleep 1; done
     grep -q 'quick access pin order 0: L".*Pictures"' "$Q" && pass "the navigation pane shows the new order first" || fail "no reorder trace"
     shot pins-reordered
 else fail "pin rows not found: $(grep 'quick access row: 1' "$Q" | tail -4 | tr '\n' ' ')"; fi
