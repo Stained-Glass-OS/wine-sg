@@ -1,5 +1,8 @@
 /* fglock-probe: windows and commands for test/fglock-gate.sh (wine-sg 9930-9931, the foreground lock).
  *   fglock-probe win NAME [X Y [DELAY]] a top-level window (made after DELAY ms) titled NAME with an edit box; runs until closed.
+ *                              FGPROBE_LLHOOK=1: it also hooks the keyboard (WH_KEYBOARD_LL, every key passed on -- the Win
+ *                              key after 300 ms -- as Discord's push-to-talk); FGPROBE_RAWKBD=1: it takes raw keyboard input (WM_INPUT,
+ *                              RIDEV_INPUTSINK, as Chromium)
  *                              Commands come as WM_APP messages (fglock-probe cmd); each one's result
  *                              is the window property "fgres" (the value + 1).
  *   fglock-probe bridge NAME X Y        a Unix sh starts "win NAME X Y" again (Setup's bridge), this one gone
@@ -13,6 +16,7 @@
  *        timeout MS  SPI_SETFOREGROUNDLOCKTIMEOUT (written to the registry)
  *        menu        open its window menu (TrackPopupMenu) until "cmd NAME endmenu"
  *        endmenu     close it
+ *        close       close its window (the program ends)
  *   fglock-probe result NAME   the last command's result
  *   fglock-probe query NAME... "fg=<title> active=<NAME:its thread's active window is it>" and for each
  *                              NAME "NAME text=<edit text> over=<names it is in front of>"
@@ -182,10 +186,22 @@ static BOOL CALLBACK find_proc( HWND hwnd, LPARAM lp )
     return FALSE;
 }
 
+static HHOOK ll_hook;
+/* the next hook first, then a moment over the Win key (Discord's hook talks to its other processes):
+ * the shell's hook, called inside this one, has long acted on the key when it is queued */
+static LRESULT CALLBACK ll_proc( int code, WPARAM wp, LPARAM lp )
+{
+    LRESULT ret = CallNextHookEx( ll_hook, code, wp, lp );
+    const KBDLLHOOKSTRUCT *k = (const KBDLLHOOKSTRUCT *)lp;
+    if (code == HC_ACTION && (k->vkCode == VK_LWIN || k->vkCode == VK_RWIN)) Sleep( 300 );
+    return ret;
+}
+
 static int run_window( const char *name, int x, int y )
 {
     WNDCLASSA wc = { 0 };
     MSG msg;
+    const char *e;
 
     wc.lpfnWndProc = proc;
     wc.hInstance = GetModuleHandleA( NULL );
@@ -196,6 +212,13 @@ static int run_window( const char *name, int x, int y )
     RegisterClassA( &wc );
     main_hwnd = CreateWindowA( "FgLockProbe", name, WS_OVERLAPPEDWINDOW, x, y, 420, 260,
                                NULL, NULL, wc.hInstance, NULL );
+    if ((e = getenv( "FGPROBE_LLHOOK" )) && *e == '1')
+        ll_hook = SetWindowsHookExA( WH_KEYBOARD_LL, ll_proc, wc.hInstance, 0 );
+    if ((e = getenv( "FGPROBE_RAWKBD" )) && *e == '1')
+    {
+        RAWINPUTDEVICE rid = { 1, 6, RIDEV_INPUTSINK, main_hwnd };   /* the keyboard */
+        RegisterRawInputDevices( &rid, 1, sizeof(rid) );
+    }
     SetFocus( main_hwnd );   /* before it is shown, as Firefox and many dialogs do */
     ShowWindow( main_hwnd, SW_SHOWNORMAL );
     UpdateWindow( main_hwnd );
@@ -271,6 +294,7 @@ int main( int argc, char **argv )
         LPARAM arg = 0;
 
         if (!hwnd) { printf( "no window %s\n", argv[2] ); return 1; }
+        if (!strcmp( c, "close" )) { PostMessageA( hwnd, WM_CLOSE, 0, 0 ); return 0; }
         RemovePropA( hwnd, "fgres" );   /* a property of another process's window: ours to clear */
         if (!strcmp( c, "setfg" )) cmd = C_SETFG;
         else if (!strcmp( c, "allow" ) && argc >= 5)

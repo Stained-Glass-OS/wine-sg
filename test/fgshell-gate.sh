@@ -10,8 +10,14 @@
 #     (i0639: it was the taskbar, and keys did nothing): a letter selects the icon whose name starts
 #     with it, the same letter again the next one, Enter opens it -- and the program it opens comes
 #     forward (started by the shell on the person's key)
+#   - (8348, GitHub #28) the Windows key still brings Start forward when the program in front hooks the
+#     keyboard itself (a WH_KEYBOARD_LL hook set after explorer's, as Discord's push-to-talk: the shell's
+#     hook ran inside it, before the key was queued) or takes raw keyboard input (WM_INPUT, as Chromium:
+#     its raw input of the Win key came between the key's press and release) -- and the keys typed then
+#     go to Start, not to the program
 #   WINE=/opt/wine-sg/bin/wine test/fgshell-gate.sh   (WINESERVER=... for a build tree; ARTIFACTS=DIR)
-# Mutants: SG_MUTANT_FG_NO_WIN_GRANT (server), SG_MUTANT_NO_PASS_FOREGROUND, SG_MUTANT_WIND_TASKBAR (explorer).
+# Mutants: SG_MUTANT_FG_NO_WIN_GRANT (server), SG_MUTANT_NO_PASS_FOREGROUND, SG_MUTANT_WIND_TASKBAR (explorer),
+#   SG_MUTANT_WIN_GRANT_AFTER_HOOKS, SG_MUTANT_WIN_ALONE_RAWINPUT (server, 8348).
 set -u
 unset DISPLAY XAUTHORITY
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -81,6 +87,26 @@ r=$(P result FgStart); Q FgA FgStart
 case "$r $q" in "1 fg=FgStart"*) pass "a click on the Start button brings Start forward ($r $q)" ;;
     *) fail "the Start button: Start's SetForegroundWindow $r, $q (want 1, fg=FgStart)" ;; esac
 click 28 780; sleep 1
+
+# --- (8348) a program in front that hooks the keyboard, or takes raw keyboard input ---
+for kind in LLHOOK RAWKBD; do
+    case $kind in LLHOOK) n=FgHook ;; *) n=FgRaw ;; esac
+    env FGPROBE_$kind=1 "$WINE" fglock-probe.exe win $n 60 420 >/dev/null 2>&1 &
+    sleep 4
+    click 260 560; xdotool type --delay 40 pq; sleep 0.8
+    Q $n
+    case "$q" in "fg=$n | $n text=pq"*) ;; *) fail "$n, clicked and typed into: $q" ;; esac
+    xdotool key super; sleep 2
+    r=$(P result FgStart); Q $n FgStart
+    case "$r $q" in "1 fg=FgStart"*) pass "$kind: the Windows key brings Start forward over $n ($r $q)" ;;
+        *) fail "$kind: the Windows key over $n: Start's SetForegroundWindow $r, $q (want 1, fg=FgStart)" ;; esac
+    xdotool type --delay 40 zz; sleep 0.8
+    Q $n
+    case "$q" in *"$n text=pq "*) pass "$kind: the keys typed then do not go to $n ($q)" ;;
+        *) fail "$kind: keys typed with Start open went to $n: $q" ;; esac
+    xdotool key super; sleep 1.5
+    P cmd $n close >/dev/null 2>&1
+done
 
 # --- Win+D: the keyboard on the desktop's icons (i0639) ---
 click 700 280; xdotool type --delay 40 d; sleep 0.5
