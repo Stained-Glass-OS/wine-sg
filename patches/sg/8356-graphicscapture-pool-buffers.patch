@@ -1,0 +1,250 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] graphicscapture: the frame pool uses its buffers again (GitHub #38: ShareX's GIF recording ran out of memory)
+
+Windows.Graphics.Capture's frame pool made a new texture, the size of the
+captured monitor, for every picture (up to 60 a second), alive as long
+as the program held any reference to it -- for a .NET program until its
+garbage collector ran. ShareX 22.5's GIF recording (native recording)
+grew by about 90 MB a second and was killed for want of memory (GitHub
+#38). The pool now has the buffers the program asked for, made once and
+used again as Windows' does: a picture goes into a buffer no frame
+holds (none free: no frame); a frame gives its buffer back when it is
+closed or released; Recreate starts a new set, the old one living while
+frames hold it. Gate test/wgcbuffers-gate.sh (compcapture-probe
+wgcbuffers: a pool of 2 handed out 64 textures in 3 s on 1313; mutant
+SG_MUTANT_WGC_NEW_TEXTURES). QA VM: ShareX's recording stays at 152 MB
+shared memory (was +90 MB/s until killed).
+---
+--- a/dlls/graphicscapture/capture.c
++++ b/dlls/graphicscapture/capture.c
+@@ -577,16 +577,68 @@
+ 
+ /* ---- Direct3D11CaptureFrame ------------------------------------------------ */
+ 
++/* The pool's buffers, as Windows' frame pool has them: as many textures as the program asked for,
++ * made once and used again -- a picture goes into a buffer no frame holds. A new texture for every
++ * picture (60 a second, the size of the screen) piled up until the program's garbage collector let
++ * go of its frames: ShareX's GIF recording grew by 90 MB a second and was killed for want of memory
++ * (GitHub #38). Frames hold the set, so a Recreate leaves the buffers still in use alive. */
++struct pool_buffer
++{
++    ID3D11Texture2D *texture;
++    IDirect3DSurface *surface;
++    LONG busy;                      /* a frame has it */
++};
++
++struct buffer_set
++{
++    LONG ref;
++    SizeInt32 size;
++    UINT count;
++    struct pool_buffer buf[];
++};
++
++static struct buffer_set *buffer_set_create( UINT count, SizeInt32 size )
++{
++    struct buffer_set *set = calloc( 1, sizeof(*set) + max( count, 1 ) * sizeof(set->buf[0]) );
++    if (!set) return NULL;
++    set->ref = 1;
++    set->size = size;
++    set->count = max( count, 1 );
++    return set;
++}
++
++static void buffer_set_release( struct buffer_set *set )
++{
++    UINT i;
++    if (!set || InterlockedDecrement( &set->ref )) return;
++    for (i = 0; i < set->count; i++)
++    {
++        if (set->buf[i].surface) IDirect3DSurface_Release( set->buf[i].surface );
++        if (set->buf[i].texture) ID3D11Texture2D_Release( set->buf[i].texture );
++    }
++    free( set );
++}
++
+ struct capture_frame
+ {
+     IDirect3D11CaptureFrame IDirect3D11CaptureFrame_iface;
+     IClosable IClosable_iface;
+     LONG ref;
+     IDirect3DSurface *surface;
++    struct buffer_set *set;         /* the buffer it holds, given back when it is closed or released */
++    UINT index;
+     SizeInt32 content_size;
+     TimeSpan time;
+ };
+ 
++static void frame_return_buffer( struct capture_frame *frame )
++{
++    struct buffer_set *set = InterlockedExchangePointer( (void **)&frame->set, NULL );
++    if (!set) return;
++    InterlockedExchange( &set->buf[frame->index].busy, 0 );
++    buffer_set_release( set );
++}
++
+ static inline struct capture_frame *impl_from_IDirect3D11CaptureFrame( IDirect3D11CaptureFrame *iface )
+ {
+     return CONTAINING_RECORD( iface, struct capture_frame, IDirect3D11CaptureFrame_iface );
+@@ -631,6 +683,7 @@
+     if (!ref)
+     {
+         if (impl->surface) IDirect3DSurface_Release( impl->surface );
++        frame_return_buffer( impl );
+         free( impl );
+     }
+     return ref;
+@@ -707,6 +760,7 @@
+ 
+     if ((surface = InterlockedExchangePointer( (void **)&impl->surface, NULL )))
+         IDirect3DSurface_Release( surface );
++    frame_return_buffer( impl );
+     return S_OK;
+ }
+ 
+@@ -739,6 +793,7 @@
+     SizeInt32 size;
+     BOOL closed;
+ 
++    struct buffer_set *set;       /* the buffers, made when the first picture comes */
+     struct capture_frame **ready; /* frames not taken yet, oldest first */
+     UINT ready_count;
+     struct handler_list arrived;
+@@ -824,6 +879,7 @@
+     {
+         weak_holder_detach( &impl->weak );
+         pool_drop_frames( impl );
++        buffer_set_release( impl->set );
+         free( impl->ready );
+         handlers_clear( &impl->arrived );
+         if (impl->context) ID3D11DeviceContext_Release( impl->context );
+@@ -868,6 +924,8 @@
+     else if (SUCCEEDED(hr = pool_set_device( impl, device )))
+     {
+         pool_drop_frames( impl );
++        buffer_set_release( impl->set );
++        impl->set = NULL;
+         impl->buffers = buffers;
+         impl->size = size;
+     }
+@@ -995,55 +1053,72 @@
+ {
+     D3D11_TEXTURE2D_DESC desc = {0};
+     D3D11_BOX box = {0};
+-    ID3D11Texture2D *texture = NULL;
+     IDXGISurface *dxgi_surface = NULL;
+     IInspectable *surface = NULL;
+     struct capture_frame *frame;
++    struct pool_buffer *buf = NULL;
+     IUnknown **handlers = NULL;
+     LARGE_INTEGER now, freq;
+-    UINT i, count = 0;
++    UINT i, count = 0, index = 0;
+ 
+     EnterCriticalSection( &pool->cs );
+     if (pool->closed || !pool->d3d11) goto done;
+ 
+-    desc.Width = pool->size.Width;
+-    desc.Height = pool->size.Height;
+-    desc.MipLevels = 1;
+-    desc.ArraySize = 1;
+-    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+-    desc.SampleDesc.Count = 1;
+-    desc.Usage = D3D11_USAGE_DEFAULT;
+-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+-    if (FAILED(ID3D11Device_CreateTexture2D( pool->d3d11, &desc, NULL, &texture ))) goto done;
++    /* the oldest frame not taken goes when the queue is full: its buffer comes back */
++    if (pool->ready_count >= (UINT)pool->buffers)
++    {
++        IDirect3D11CaptureFrame_Release( &pool->ready[0]->IDirect3D11CaptureFrame_iface );
++        memmove( pool->ready, pool->ready + 1, --pool->ready_count * sizeof(*pool->ready) );
++    }
++    if (!pool->set && !(pool->set = buffer_set_create( pool->buffers, pool->size ))) goto done;
++#ifndef SG_MUTANT_WGC_NEW_TEXTURES
++    for (index = 0; index < pool->set->count; index++)
++        if (!InterlockedCompareExchange( &pool->set->buf[index].busy, 1, 0 )) break;
++    if (index == pool->set->count) goto done;   /* every buffer is the program's: no frame, as on Windows */
++    buf = &pool->set->buf[index];
++#else
++    index = 0;
++    buf = &pool->set->buf[0];
++    if (buf->surface) { IDirect3DSurface_Release( buf->surface ); buf->surface = NULL; }
++    if (buf->texture) { ID3D11Texture2D_Release( buf->texture ); buf->texture = NULL; }
++    buf->busy = 1;
++#endif
++    if (!buf->texture)
++    {
++        desc.Width = pool->set->size.Width;
++        desc.Height = pool->set->size.Height;
++        desc.MipLevels = 1;
++        desc.ArraySize = 1;
++        desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
++        desc.SampleDesc.Count = 1;
++        desc.Usage = D3D11_USAGE_DEFAULT;
++        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
++        if (FAILED(ID3D11Device_CreateTexture2D( pool->d3d11, &desc, NULL, &buf->texture ))) goto fail;
++        if (FAILED(ID3D11Texture2D_QueryInterface( buf->texture, &IID_IDXGISurface, (void **)&dxgi_surface ))) goto fail;
++        if (FAILED(create_surface( dxgi_surface, &surface ))) goto fail;
++        if (FAILED(IInspectable_QueryInterface( surface, &IID_IDirect3DSurface, (void **)&buf->surface ))) goto fail;
++    }
+ 
+-    box.right = min( width, pool->size.Width );
+-    box.bottom = min( height, pool->size.Height );
++    box.right = min( width, pool->set->size.Width );
++    box.bottom = min( height, pool->set->size.Height );
+     box.back = 1;
+     if (box.right && box.bottom)
+-        ID3D11DeviceContext_UpdateSubresource( pool->context, (ID3D11Resource *)texture, 0, &box, pixels, width * 4, 0 );
++        ID3D11DeviceContext_UpdateSubresource( pool->context, (ID3D11Resource *)buf->texture, 0, &box, pixels, width * 4, 0 );
+ 
+-    if (FAILED(ID3D11Texture2D_QueryInterface( texture, &IID_IDXGISurface, (void **)&dxgi_surface ))) goto done;
+-    if (FAILED(create_surface( dxgi_surface, &surface ))) goto done;
+-    if (!(frame = calloc( 1, sizeof(*frame) ))) goto done;
++    if (!(frame = calloc( 1, sizeof(*frame) ))) goto fail;
+     frame->IDirect3D11CaptureFrame_iface.lpVtbl = &frame_vtbl;
+     frame->IClosable_iface.lpVtbl = &frame_closable_vtbl;
+     frame->ref = 1;
+-    if (FAILED(IInspectable_QueryInterface( surface, &IID_IDirect3DSurface, (void **)&frame->surface )))
+-    {
+-        free( frame );
+-        goto done;
+-    }
++    IDirect3DSurface_AddRef( (frame->surface = buf->surface) );
++    InterlockedIncrement( &pool->set->ref );
++    frame->set = pool->set;
++    frame->index = index;
+     frame->content_size.Width = width;
+     frame->content_size.Height = height;
+     QueryPerformanceCounter( &now );
+     QueryPerformanceFrequency( &freq );
+     frame->time.Duration = now.QuadPart / freq.QuadPart * 10000000 + now.QuadPart % freq.QuadPart * 10000000 / freq.QuadPart;
+ 
+-    if (pool->ready_count >= (UINT)pool->buffers)
+-    {
+-        IDirect3D11CaptureFrame_Release( &pool->ready[0]->IDirect3D11CaptureFrame_iface );
+-        memmove( pool->ready, pool->ready + 1, --pool->ready_count * sizeof(*pool->ready) );
+-    }
+     if (!pool->ready && !(pool->ready = calloc( max( pool->buffers, 1 ), sizeof(*pool->ready) )))
+     {
+         IDirect3D11CaptureFrame_Release( &frame->IDirect3D11CaptureFrame_iface );
+@@ -1051,12 +1126,19 @@
+     }
+     pool->ready[pool->ready_count++] = frame;
+     count = handlers_copy( &pool->arrived, &handlers );
++    goto done;
+ 
++fail:
++    if (buf)
++    {
++        if (buf->surface) { IDirect3DSurface_Release( buf->surface ); buf->surface = NULL; }
++        if (buf->texture) { ID3D11Texture2D_Release( buf->texture ); buf->texture = NULL; }
++        InterlockedExchange( &buf->busy, 0 );
++    }
+ done:
+     LeaveCriticalSection( &pool->cs );
+     if (surface) IInspectable_Release( surface );
+     if (dxgi_surface) IDXGISurface_Release( dxgi_surface );
+-    if (texture) ID3D11Texture2D_Release( texture );
+ 
+     for (i = 0; i < count; i++)
+     {

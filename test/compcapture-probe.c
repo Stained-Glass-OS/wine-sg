@@ -11,6 +11,9 @@
  *     wgcstatic  ...and no new frame while nothing changes
  *     wgccursor  ...monitor with IsCursorCaptureEnabled: the pointer drawn
  *     wgchold    ...window, the session held six seconds (its border)
+ *     wgcbuffers ...monitor, the window repainted for three seconds, every frame closed at once
+ *                but its texture kept, as a program's garbage collector keeps it: the pool's
+ *                textures are used again (test/wgcbuffers-gate.sh, GitHub #38)
  *     pixloop    10000 GetPixel calls timed, then a repaint seen at once
  *
  * Prints "<api> [atX,Y=RRGGBB] q0=RRGGBB q1=... q2=... q3=..." (the quadrants'
@@ -238,6 +241,35 @@ static int do_wgc(BOOL window_item, int mode)
     if (mode == 2) SetCursorPos(centre[3].x, centre[3].y);
     if (FAILED(hr = ((HRESULT (WINAPI *)(void *))SLOT(session, 6))(session)))
     { printf("%s FAIL StartCapture %#lx\n", api, hr); return 1; }
+    if (mode == 4)
+    {
+        ID3D11Texture2D *seen[64];
+        int nseen = 0, frames = 0, k;
+        DWORD end = GetTickCount() + 3000;
+        HWND own = FindWindowA("capprobe", NULL);
+        while ((LONG)(end - GetTickCount()) > 0)
+        {
+            void *f = NULL, *closable, *surf, *acc;
+            quad[0] = RGB(GetTickCount() & 0xff, 0, 0);
+            if (own) { InvalidateRect(own, NULL, FALSE); UpdateWindow(own); }
+            pump(20);
+            ((HRESULT (WINAPI *)(void *, void **))SLOT(pool, 7))(pool, &f);
+            if (!f) continue;
+            frames++;
+            ((HRESULT (WINAPI *)(void *, void **))SLOT(f, 6))(f, &surf);
+            if (SUCCEEDED(QI(surf, &IID_IDxgiAccess_, &acc)) &&
+                SUCCEEDED(((HRESULT (WINAPI *)(void *, REFIID, void **))SLOT(acc, 3))(acc, &IID_ID3D11Texture2D, (void **)&tex)))
+            {
+                for (k = 0; k < nseen && seen[k] != tex; k++);
+                if (k == nseen && nseen < 64) seen[nseen++] = tex;   /* kept: its reference is not released */
+                else ID3D11Texture2D_Release(tex);
+            }
+            if (SUCCEEDED(QI(f, &IID_IClosable_, &closable))) { ((HRESULT (WINAPI *)(void *))SLOT(closable, 6))(closable); REL(closable); }
+            REL(f);
+        }
+        printf("wgcbuffers frames=%d textures=%d\n", frames, nseen);
+        return 0;
+    }
     for (i = 0; i < 100 && !frame; i++)
     {
         ((HRESULT (WINAPI *)(void *, void **))SLOT(pool, 7))(pool, &frame);
@@ -349,6 +381,7 @@ int main(int argc, char **argv)
     else if (argc > 1 && !strcmp(argv[1], "wgcstatic")) rc = do_wgc(TRUE, 1);
     else if (argc > 1 && !strcmp(argv[1], "wgccursor")) rc = do_wgc(FALSE, 2);
     else if (argc > 1 && !strcmp(argv[1], "wgchold")) rc = do_wgc(TRUE, 3);
+    else if (argc > 1 && !strcmp(argv[1], "wgcbuffers")) rc = do_wgc(FALSE, 4);
     else if (argc > 1 && !strcmp(argv[1], "pixloop")) rc = do_pixloop(hwnd);
     else printf("usage: capprobe gdi|dxgi\n");
     pump(300);
