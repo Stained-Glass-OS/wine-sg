@@ -155,6 +155,43 @@ static void probe_ata( int n, HANDLE h )
     else printf( "drive%d.sat_identify=fail error=%lu\n", n, GetLastError() );
 }
 
+/* a USB disk: SMART only through its bridge's SAT (ATA PASS-THROUGH in a SCSI command) */
+static void probe_sat( int n, HANDLE h )
+{
+    GETVERSIONINPARAMS ver;
+    SCSI_PT_BUF sb;
+    DWORD ret = 0, err;
+    char model[64];
+    BOOL ok;
+
+    ok = DeviceIoControl( h, SMART_GET_VERSION, NULL, 0, &ver, sizeof(ver), &ret, NULL );
+    err = ok ? 0 : GetLastError();
+    printf( "drive%d.smart_version=%s error=%lu\n", n, ok ? "ok" : "fail", err );
+    memset( &sb, 0, sizeof(sb) );
+    sb.spt.Length = sizeof(sb.spt);
+    sb.spt.CdbLength = 16;
+    sb.spt.SenseInfoLength = sizeof(sb.sense);
+    sb.spt.DataIn = SCSI_IOCTL_DATA_IN;
+    sb.spt.DataTransferLength = 512;
+    sb.spt.TimeOutValue = 2;
+    sb.spt.DataBufferOffset = offsetof( SCSI_PT_BUF, buf );
+    sb.spt.SenseInfoOffset = offsetof( SCSI_PT_BUF, sense );
+    sb.spt.Cdb[0] = 0x85;
+    sb.spt.Cdb[1] = 4 << 1;
+    sb.spt.Cdb[2] = 0x0e;
+    sb.spt.Cdb[6] = 1;
+    sb.spt.Cdb[13] = 0xa0;
+    sb.spt.Cdb[14] = 0xec;
+    ok = DeviceIoControl( h, IOCTL_SCSI_PASS_THROUGH, &sb, sizeof(sb), &sb, sizeof(sb), &ret, NULL );
+    err = ok ? 0 : GetLastError();
+    if (ok)
+    {
+        ata_string( sb.buf, 27, 20, model );
+        printf( "drive%d.sat_identify=ok model=%s\n", n, model );
+    }
+    else printf( "drive%d.sat_identify=fail error=%lu\n", n, err );
+}
+
 static BOOL proto_query( HANDLE h, DWORD type, DWORD value, DWORD sub, PROTO_QUERY *q, DWORD *ret )
 {
     memset( q, 0, sizeof(*q) );
@@ -278,7 +315,7 @@ int main( int argc, char **argv )
         if (DeviceIoControl( q, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), desc, sizeof(desc), &ret, NULL ))
         {
             bus = d->BusType;
-            printf( "drive%d.descriptor=ok bus=%lu product=%s serial=%s\n", n, bus,
+            printf( "drive%d.descriptor=ok bus=%lu removable=%u product=%s serial=%s\n", n, bus, d->RemovableMedia,
                     d->ProductIdOffset ? (char *)desc + d->ProductIdOffset : "",
                     d->SerialNumberOffset ? (char *)desc + d->SerialNumberOffset : "" );
         }
@@ -304,12 +341,14 @@ int main( int argc, char **argv )
         printf( "drive%d.open=ok\n", n );
         if (DeviceIoControl( h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0, &geo, sizeof(geo), &ret, NULL ))
             printf( "drive%d.geometry=ok sector=%lu size=%lld media=%s\n", n, geo.Geometry.BytesPerSector,
-                    geo.DiskSize.QuadPart, geo.Geometry.MediaType == FixedMedia ? "fixed" : "other" );
+                    geo.DiskSize.QuadPart, geo.Geometry.MediaType == FixedMedia ? "fixed" :
+                    geo.Geometry.MediaType == RemovableMedia ? "removable" : "other" );
         else printf( "drive%d.geometry=fail error=%lu\n", n, GetLastError() );
         if (DeviceIoControl( h, IOCTL_STORAGE_PREDICT_FAILURE, NULL, 0, &predict, sizeof(predict), &ret, NULL ))
             printf( "drive%d.predict=ok failing=%lu\n", n, predict.PredictFailure );
         else printf( "drive%d.predict=fail error=%lu\n", n, GetLastError() );
         if (bus == 11 || bus == 3) probe_ata( n, h );
+        else if (bus == 7) probe_sat( n, h );
         else if (bus == 17) probe_nvme( n, h );
         probe_read( n, h );
         probe_layout( n, h );

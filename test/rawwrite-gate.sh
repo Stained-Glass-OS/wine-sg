@@ -26,8 +26,10 @@
 # The VM needs the build installed, an AHCI SATA disk, "alice" in sg-admins
 # (the gate makes "bob"). Skips (77) without them. Mutants:
 # SG_MUTANT_VOLUME_OPEN_TO_ALL, SG_MUTANT_WRITE_MOUNTED,
-# SG_MUTANT_NO_LOGICAL_PARTITIONS, SG_MUTANT_NO_DIRECT_PASS_THROUGH
-# (mountmgr.sys/device.c), SG_MUTANT_VOLUME_FSCTL_STUB (ntdll/unix/file.c).
+# SG_MUTANT_NO_LOGICAL_PARTITIONS, SG_MUTANT_NO_DIRECT_PASS_THROUGH,
+# SG_MUTANT_NO_REMOUNT (mountmgr.sys/device.c), SG_MUTANT_VOLUME_FSCTL_STUB
+# (ntdll/unix/file.c). A lock's or dismount's volume is mounted again as it
+# was once unlocked or closed (8435).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 RC=0
@@ -87,7 +89,7 @@ OUT=$(p sgsystem w64.exe dwrite $N $((L1 + 100)) a5)
 has "SYSTEM writes a disk's sectors (an unmounted partition's)" "$(k "$OUT" dwrite)" '^ok error=0$'
 has "... they are on the disk" "$(direct $D $((L1 + 100)))" '^a5a5$'
 
-vm "mkdir -p /mnt/sg-rawwrite /srv/sg-rawwrite-sys; mount /dev/${D}1 /mnt/sg-rawwrite"
+vm "mkdir -p /mnt/sg-rawwrite /srv/sg-rawwrite-sys; mount -o noatime /dev/${D}1 /mnt/sg-rawwrite"
 OUT=$(p sgsystem w64.exe dwrite $N $((L1 + 101)) a6)
 has "not a mounted partition's: ERROR_ACCESS_DENIED" "$(k "$OUT" dwrite)" '^fail error=5$'
 has "... nothing written" "$(direct $D $((L1 + 101)))" '^0000$'
@@ -99,7 +101,8 @@ OUT=$(p sgsystem w64.exe vwrite $N $S1 3000 b2 lock)
 has "FSCTL_LOCK_VOLUME on a mounted (not busy) volume" "$(k "$OUT" lock)" '^ok error=0$'
 has "... then it is written" "$(k "$OUT" vwrite)" '^ok error=0$'
 has "... and unlocked" "$(k "$OUT" unlock)" '^ok error=0$'
-has "... Linux unmounted it for the lock" "$(vm "findmnt -n /dev/${D}1 >/dev/null && echo mounted || echo unmounted")" '^unmounted$'
+has "... and once unlocked, Linux has it mounted again where it was, as it was (noatime)" \
+    "$(vm "findmnt -n -o TARGET,OPTIONS /dev/${D}1")" '^/mnt/sg-rawwrite .*noatime'
 has "... the sector is on the volume" "$(direct ${D}1 3000)" '^b2b2$'
 
 vm "mount /dev/${D}5 /srv/sg-rawwrite-sys"
@@ -110,13 +113,14 @@ has "... nor dismounted" "$(k "$OUT" dismount)" '^fail error=5$'
 has "... and stays mounted" "$(vm "findmnt -n /dev/${D}5 >/dev/null && echo mounted")" '^mounted$'
 vm "umount /srv/sg-rawwrite-sys"
 
-vm "mount /dev/${D}1 /mnt/sg-rawwrite; (cd /mnt/sg-rawwrite && exec sleep 300) >/dev/null 2>&1 & echo \$! > /tmp/sg-rawwrite-busy"
+vm "findmnt -n /dev/${D}1 >/dev/null || mount /dev/${D}1 /mnt/sg-rawwrite; (cd /mnt/sg-rawwrite && exec sleep 300) >/dev/null 2>&1 & echo \$! > /tmp/sg-rawwrite-busy"
 OUT=$(p sgsystem w64.exe vwrite $N $S1 3001 c3 lock)
 has "a busy volume is not locked" "$(k "$OUT" lock)" '^fail error=5$'
 has "... and stays mounted" "$(vm "findmnt -n /dev/${D}1 >/dev/null && echo mounted")" '^mounted$'
 OUT=$(p sgsystem w64.exe vwrite $N $S1 3001 c4 dismount)
 has "FSCTL_DISMOUNT_VOLUME takes a busy volume away" "$(k "$OUT" dismount)" '^ok error=0$'
 has "... then it is written" "$(k "$OUT" vwrite)" '^ok error=0$'
+has "... and once its handle is closed, it is mounted again" "$(vm "findmnt -n -o TARGET /dev/${D}1 | head -1")" '^/mnt/sg-rawwrite$'
 vm 'kill $(cat /tmp/sg-rawwrite-busy) 2>/dev/null; rm -f /tmp/sg-rawwrite-busy'
 
 OUT=$(p sgsystem w64.exe lockpair $N $S1)

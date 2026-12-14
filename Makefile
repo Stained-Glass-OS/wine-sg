@@ -1292,6 +1292,12 @@ test-rawdisk:
 test-rawwrite:
 	test/rawwrite-gate.sh
 
+# USB and removable disks as PhysicalDriveN, the WMI storage classes (patches
+# 8434, 8436): a QA VM gate that plugs and WIPES the QEMU usb-storage disk
+# named by SG_USBDISK_SCRATCH (SG_VM_QMP: the VM's QMP socket)
+test-usbdisk:
+	test/usbdisk-gate.sh
+
 test-perfcount:
 	WINE=$(PREFIX)/bin/wine test/perfcount-gate.sh
 

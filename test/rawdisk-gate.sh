@@ -87,7 +87,7 @@ has "... the thresholds" "$(g "$S" smart_thresholds)" '^ok checksum=valid'
 has "... SMART_SEND_DRIVE_COMMAND RETURN STATUS: healthy" "$(g "$S" smart_status)" '^healthy regs=4fc2'
 has "... ATA PASS-THROUGH (16) through IOCTL_SCSI_PASS_THROUGH" "$(g "$S" sat_identify)" "^ok model=$(f "$F_SATA" model)\$"
 has "... IOCTL_STORAGE_PREDICT_FAILURE: not failing" "$(g "$S" predict)" '^ok failing=0'
-has "... the descriptor: SATA, model, serial" "$(g "$S" descriptor)" "^ok bus=11 product=$(f "$F_SATA" model) serial=."
+has "... the descriptor: SATA, model, serial" "$(g "$S" descriptor)" "^ok bus=11 removable=0 product=$(f "$F_SATA" model) serial=."
 for d in "$S" "$N"; do
     F=$F_SATA; [ "$d" = "$N" ] && F=$F_NVME
     has "PhysicalDrive$d: a raw read at the file position (LBA 1)" "$(g "$d" read_lba1)" "^ok bytes=512 head=$(f "$F" lba1)\$"
@@ -100,7 +100,7 @@ for d in "$S" "$N"; do
     has "PhysicalDrive$d: a standard handle may not ask for the health log" "$(g "$d" query_health)" '^refused error=5'
     has "PhysicalDrive$d: ... nor IOCTL_STORAGE_PREDICT_FAILURE" "$(g "$d" query_predict)" '^refused error=5'
 done
-has "NVMe: the descriptor (NVMe bus)" "$(g "$N" descriptor)" "^ok bus=17 product=$(f "$F_NVME" model) serial=$(f "$F_NVME" serial)\$"
+has "NVMe: the descriptor (NVMe bus)" "$(g "$N" descriptor)" "^ok bus=17 removable=0 product=$(f "$F_NVME" model) serial=$(f "$F_NVME" serial)\$"
 has "NVMe: Identify Controller (protocol-specific query): model and serial" "$(g "$N" nvme_identify)" "^ok model=$(f "$F_NVME" model) serial=$(f "$F_NVME" serial) "
 has "NVMe: the SMART / health log: a temperature" "$(g "$N" nvme_health)" '^ok critical=0 temperature_c=[1-9][0-9]* '
 has "NVMe: IOCTL_STORAGE_PREDICT_FAILURE" "$(g "$N" predict)" '^ok failing=0'
@@ -116,7 +116,7 @@ for u in alice bob; do
     printf '%s\n' "$OUT" | grep -a -E "^drive($S|$N)\." | sed 's/^/      /'
     has "$u (not elevated) may not open the SATA disk: ERROR_ACCESS_DENIED" "$(g "$S" open)" '^fail error=5'
     has "$u may not open the NVMe disk: ERROR_ACCESS_DENIED" "$(g "$N" open)" '^fail error=5'
-    has "$u may ask a disk what it is" "$(g "$S" descriptor)" "^ok bus=11 product=$(f "$F_SATA" model)"
+    has "$u may ask a disk what it is" "$(g "$S" descriptor)" "^ok bus=11 removable=0 product=$(f "$F_SATA" model)"
     has "$u may not have its health" "$(g "$N" query_health)" '^refused error=5'
 done
 
