@@ -41,6 +41,47 @@ make deb
 `make test` runs against the **installed** tree, not the build tree, because
 what we ship is what matters. Install before testing.
 
+## The patch series
+
+`patches/fixes/` (Debian's carried fixes) apply first, then our own patches,
+**grouped**: `patches/sg/<group>/NNNN-name.patch`, one directory per area a
+rebase conflicts on (a DLL or program, or a family of small ones: `ntdll`,
+`server`, `shell32`, `explorer`, `win32u`, `winex11`, `crypto`, `media`, ...),
+plus `linux-windows` for the one feature that spans winex11 and explorer
+(`sg_embed.c`). `patches/series` lists each group in one section headed
+`# == group: <name> -- <what it holds>`; inside a section the patches keep the
+order they were written in, and the sections come in an order where every
+patch applies on what it builds on. A patch that changes lines a patch of
+another group added sits in the later group (so `printing/` holds the gdi32
+printer-engine patches, `appx/` a few shell32 ones): `patches/INDEX.tsv` says
+what each patch touches. (Grouped 2026-12-14, 10.0-1323, from the flat
+`patches/sg/NNNN-*.patch` series with a byte-identical source tree.)
+
+`patches/INDEX.tsv` has one row per patch: id, group, file, one-line purpose,
+`touches` (the DLLs/programs/directories it changes, i.e. where a rebase can
+conflict), the gates that prove it, and status (`applied`, or why not). A
+rebase or a drop starts there: the purpose and gate say what to re-prove, the
+id finds `patches/notes/NNNN.txt` and every comment that names the patch.
+
+Every patch is one concern so that one fixed upstream can be dropped alone;
+do not squash patches together (a patch and its own follow-up fix of the same
+concern may be merged).
+
+**Adding a patch:** take an id from your range as always (ids are unique
+across all groups; nothing is renumbered). Put the file in the group of the
+DLL or program it mainly changes and its line **at the end of that group's
+section** in `patches/series`, not at the end of the file. If it changes
+lines added by a patch in a later section, or a later patch stops applying
+(`build.sh` and the checks apply with `--fuzz=0`, so a moved context fails
+loudly instead of landing in the wrong place), put it at the end of that later
+section instead. Then `tools/series-index.py --add` appends its INDEX row
+(check the purpose and gates it read from the header). `make lint` runs
+`tools/series-check.py --index-only` (series, directories and INDEX agree);
+`make series-check` applies the whole series with no fuzz, and
+`make series-check AGAINST=<ref>` also proves the tree is byte-identical to
+that ref's -- use it for any move, regroup or refresh of patches that must not
+change behaviour.
+
 ## The gate
 
 `test/wow64-gate.sh` proves the claim rather than the build:
@@ -60,7 +101,7 @@ what we ship is what matters. Install before testing.
 It runs under `env -i` with the system Wine off `PATH`, so nothing can satisfy
 the test using the distribution's build by accident.
 
-## `patches/sg/0001-shared-system-prefix.patch`
+## `patches/sg/server/0001-shared-system-prefix.patch`
 
 Lets one prefix be shared by several Unix users — the first half of S2. Opt-in,
 marked by a `.sg-system-prefix` file in the prefix; without it every path
@@ -90,7 +131,7 @@ in its place. Admitted are root, the server directory's owner, and members of
 its group — so **who may use a shared prefix is decided by group membership**,
 with ordinary Unix tools rather than a policy file of ours.
 
-## `patches/sg/0002-per-user-identity.patch`
+## `patches/sg/server/0002-per-user-identity.patch`
 
 Gives each user of a shared prefix its own SID, its own token and its own HKCU
 hive — the second half of S2's identity work. Takes the gate from 2 of 5 clauses
@@ -124,7 +165,7 @@ arrangement that works is the one Windows uses for HKLM: system and
 administrators write, everyone else reads. Per-user privacy comes from HKCU
 being a separate hive.
 
-## `patches/sg/0003-check-create-access-on-the-container.patch`
+## `patches/sg/server/0003-check-create-access-on-the-container.patch`
 
 Moves the create-permission check from `registry.c` into
 `create_named_object()`, which is the only place that knows which container an
@@ -178,7 +219,7 @@ ownership rather than from the kernel.
 Running it as root would put a root process on a socket every desktop user can
 reach and buy no capability an ordinary account lacks.
 
-## `patches/sg/0006-seed-new-user-hives-from-userdef.patch`
+## `patches/sg/server/0006-seed-new-user-hives-from-userdef.patch`
 
 Patch 0002 creates a per-user HKCU hive on demand and creates it **empty**.
 Windows does not: a new profile's hive is seeded from Default User. This patch
@@ -209,7 +250,7 @@ falsify, it is not yet a hypothesis.
 The tell, once you know it: `user-<uid>.reg` was ~134 bytes. A seeded hive is
 ~36KB and around 55 keys. `wc -c` on the hive would have found this immediately.
 
-## `patches/sg/0007-session-0-has-no-interactive-shell.patch`
+## `patches/sg/win32u/0007-session-0-has-no-interactive-shell.patch`
 
 A shared system prefix runs a machine-level wineserver before anyone logs in.
 On Windows that is session 0: a non-interactive window station, and no shell.
@@ -245,7 +286,7 @@ correct and safe.
 the session's `/desktop=shell,WxH`. A bare `/desktop` beside it is session 0
 growing a shell, and it will fight the real one for the display mode.
 
-## `patches/sg/0008-default-dacl-names-the-token-s-own-user.patch`
+## `patches/sg/server/0008-default-dacl-names-the-token-s-own-user.patch`
 
 Patch 0002 gave every token the HKLM arrangement as its default DACL — Local
 System and Administrators full control, Domain Users read — and left the
@@ -273,7 +314,7 @@ anywhere. Four plausible theories died before a `WINEDEBUG=+relay` trace showed
 and names the loop in one run. `/proc/<pid>/syscall` reading `running` is the
 tell that it is a userspace loop and that no kernel-level tool will help.
 
-## `patches/sg/0009-machine-wide-dll-overrides.patch`
+## `patches/sg/ntdll/0009-machine-wide-dll-overrides.patch`
 
 Upstream reads DLL overrides from **HKCU only**. For a single-user prefix that
 is the whole story; for a system-wide installation it leaves machine policy
@@ -293,7 +334,7 @@ key and the user's own key, so anything a user sets still wins. It is opened
 asking for `KEY_ALL_ACCESS` would fail for every non-admin — which, since patch
 0002, is every interactive user.
 
-## `patches/sg/0010-lockworkstation-asks-the-compositor.patch`
+## `patches/sg/user32/0010-lockworkstation-asks-the-compositor.patch`
 
 `LockWorkStation()` was a stub, so every Windows program and RMM tool that
 locks the workstation silently did nothing. It now starts the native helper
@@ -310,7 +351,7 @@ compositor checks peer credentials.
   rejects and that has no exit code. The outcome is in the compositor's audit
   log.
 
-## `patches/sg/0011-display-config-keys-are-user-writable.patch`
+## `patches/sg/server/0011-display-config-keys-are-user-writable.patch`
 
 `HKLM\...\Control\Video` and `\Control\GraphicsDrivers` hold the adapters,
 monitors and modes Wine's display setup finds. On Windows the per-session
@@ -438,7 +479,7 @@ fails it). **Still open (sg-session/elevation owner):** after consent the
 elevated program cannot reach the session's X server and the first launch
 hangs as `start.exe /exec` -- see stained-glass `docs/qa-2026-09-26.md` B56.
 
-## `patches/sg/0012-windows-10-taskbar.patch`
+## `patches/sg/explorer/0012-windows-10-taskbar.patch`
 
 Explorer's taskbar (`Shell_TrayWnd`, `systray.c`) given a Windows 10 look **in
 place** -- 40px dark bar, flat task buttons with the app icon and a purple
@@ -457,7 +498,7 @@ This is ADR 0007's "upgrade the bar, don't overlay or hide it".
 - New UI that explorer does *not* have -- a Start menu, a notification centre --
   is not this patch; it is separate AGPL programs in `sg-shell`.
 
-## `patches/sg/0031-recolour-light-theme-to-stained-glass-purple.patch`
+## `patches/sg/comctl32/0031-recolour-light-theme-to-stained-glass-purple.patch`
 
 Wine's Light visual style accents themed controls, selection and window buttons
 in Windows-10 blue; this recolours its source SVGs to the project's purple
@@ -478,7 +519,7 @@ with "Multiple SVG files are only allowed for PDF" and the theme silently stays
 blue. Verify with `grep -c 7b2fbe` on a built `light.msstyles` (should be
 non-zero) or on a rendered `.bmp`.
 
-## `patches/sg/0013-flat-caption-buttons.patch`
+## `patches/sg/win32u/0013-flat-caption-buttons.patch`
 
 The minimize, maximize/restore and close buttons drawn flat, Windows 10 style,
 in `dlls/win32u/defwnd.c`: the caption colour behind a thin line glyph, a solid
@@ -493,7 +534,7 @@ the title bar, so no `.msstyles` could do this; the caption *colours* come from
 - `defwnd.c` is on win32u's **Unix** side: the change lands in `win32u.so`, not
   in the PE `win32u.dll`s. Copying only the DLLs to test it shows no change.
 
-## `patches/sg/0014-clients-open-their-own-files.patch`
+## `patches/sg/ntdll/0014-clients-open-their-own-files.patch`
 
 **Clients open their own files** (Stained Glass ADR 0013). Upstream Wine's
 server open()s files for its clients; with the shared machine-level server
@@ -555,14 +596,14 @@ every decision, the client performs it.
   why is recorded in ADR 0013; the only non-file item is that the server
   cannot signal another user's threads (debt D16).
 
-## `patches/sg/0017-name-the-accounts-behind-per-user-sids.patch`
+## `patches/sg/server/0017-name-the-accounts-behind-per-user-sids.patch`
 
 Debt D12. `sg_lookup_account` maps RID (1000 + uid) to the passwd name and
 back, in the server, which assigned the SIDs. advapi32 asks for local SIDs with
 a RID above 1000 it does not know, and for names it cannot otherwise resolve.
 SYSTEM (prefix owner, root) is never answered -- it has its well-known name.
 
-## `patches/sg/0018-define-userprofile-before-the-user-environment.patch`
+## `patches/sg/ntdll/0018-define-userprofile-before-the-user-environment.patch`
 
 Debt D15. ntdll now sets `USERPROFILE` (ProfilesDirectory + user name) before
 reading `HKCU\Environment`, as Windows does, so the shared Default User
@@ -570,7 +611,7 @@ template can say `TEMP=%USERPROFILE%\AppData\Local\Temp`. sg-session's
 `sg-prefix-init` writes the template that way; without this patch that TEMP is
 left unexpanded.
 
-## `patches/sg/0019-only-system-mints-administrators-tokens.patch`
+## `patches/sg/server/0019-only-system-mints-administrators-tokens.patch`
 
 Debt D17. **The server's token requests are a privilege boundary in a shared
 prefix**, and upstream checks nothing: `create_token` (no
@@ -590,7 +631,7 @@ or root (`sg_requester_is_admin()`).
   declined.
 - Gate: sg-session's `sg-token-check` (image: `make token-test`).
 
-## `patches/sg/0020-owner-can-open-own-processes-and-threads.patch`
+## `patches/sg/server/0020-owner-can-open-own-processes-and-threads.patch`
 
 Debt D18. A process's default SD (`process_get_sd`) named Administrators only,
 and threads had none -- so in a shared prefix a standard user could not open,
@@ -604,7 +645,7 @@ Local System and Administrators, full access -- in a shared prefix only.
   still fails for a non-server user -- a further debug-object gap, tracked in
   the debt list.
 
-## `patches/sg/0021-delegate-cross-uid-process-operations.patch`
+## `patches/sg/server/0021-delegate-cross-uid-process-operations.patch`
 
 Debt D16/D19 (ADR 0014). The shared server runs as SYSTEM, so the kernel
 refuses it `ptrace`/`tgkill`/`sched_setaffinity` on an **ordinary user's**
@@ -635,7 +676,7 @@ done directly; the whole thing is inert on a non-system prefix.
   must delegate the same way.
 - Gate: sg-session's `sg-procagent-check` (image: `make procagent-test`).
 
-## `patches/sg/0022-route-runas-to-the-elevation-broker.patch`
+## `patches/sg/shell32/0022-route-runas-to-the-elevation-broker.patch`
 
 ADR 0012. Since patch 0019 a standard user has no administrator token, so
 ShellExecute's `runas` verb ("Run as administrator") ran the program
@@ -648,14 +689,14 @@ inside a program the broker started (`SG_IN_BROKER`, so no loop). Absent the
 client, the old path runs unchanged. The broker itself is sg-session's
 `sg-brokerd`; see ADR 0012.
 
-## `patches/sg/0023-explorer-reads-the-graphics-driver-from-hklm.patch`
+## `patches/sg/explorer/0023-explorer-reads-the-graphics-driver-from-hklm.patch`
 
 Debt D4. explorer read `HKCU\Software\Wine\Drivers\Graphics` only, so a
 machine-level setting was written per user. It now reads HKLM first (SYSTEM
 sets it in sg-prefix-init), HKCU still overrides -- same layering as
 DllOverrides (0009).
 
-## `patches/sg/0024-enforce-a-keys-dacl-when-creating-subkeys.patch`
+## `patches/sg/server/0024-enforce-a-keys-dacl-when-creating-subkeys.patch`
 
 S2 clause 3. Wine checked a key's DACL only on open; the recursive create path
 never checked `KEY_CREATE_SUB_KEY` on the parent, so any user could create a
@@ -665,7 +706,7 @@ account may stamp the default descriptor onto an existing descriptor-less key
 (system.reg carries none). Any new registry request that creates keys must keep
 this property.
 
-## `patches/sg/0025-shrestricted-reads-machine-policy-from-hklm.patch`
+## `patches/sg/shell32/0025-shrestricted-reads-machine-policy-from-hklm.patch`
 
 "Apply policies" (Group Policy). Windows evaluates a shell restriction from HKLM
 (machine policy) as well as HKCU, machine winning. shell32's `SHRestricted` read
@@ -675,7 +716,7 @@ binds every user and a user cannot plant or override one. sg-session applies
 `/etc/stained-glass/policy.d/*.reg` at boot; sg-shell's sg-start honours
 NoClose/StartMenuLogOff.
 
-## `patches/sg/0032-windows-applicationmodel-resourceloader-and-pri-reader.patch`
+## `patches/sg/winrt/0032-windows-applicationmodel-resourceloader-and-pri-reader.patch`
 
 MRT string resources. `Windows.ApplicationModel.Resources.ResourceLoader`
 (in windows.applicationmodel.dll) is built on `pri.c`, a reader for the
@@ -703,7 +744,7 @@ program printed resource keys: winget's help read "ToolDescription".
   `WINGET_DIR` set it also reads winget's real, makepri-written index. The
   installed 10.0-7 fails it, because the class is not there.
 
-## `patches/sg/0033-iertutil-parse-windows-foundation-uri-with-urlmon.patch`
+## `patches/sg/mshtml/0033-iertutil-parse-windows-foundation-uri-with-urlmon.patch`
 
 `Windows.Foundation.Uri` used to store the raw string and nothing else.
 Every property except RawUri was `E_NOTIMPL`, and AbsoluteUri echoed its input.
@@ -798,7 +839,7 @@ an MSI and an NSIS package, list and uninstall, in a fresh prefix. **GUI tests
 run under `xvfb-run`, never on `$DISPLAY`**: an installer's window must not
 land on the developer's desktop.
 
-## `patches/sg/0046-win32u-reg-option-open-link-is-an-attribute.patch`
+## `patches/sg/win32u/0046-win32u-reg-option-open-link-is-an-attribute.patch`
 
 win32u's own `reg_create_key()` passed `REG_OPTION_OPEN_LINK` to `NtCreateKey`
 as an option. The server ignores that; `RegCreateKeyEx` turns it into the
@@ -819,7 +860,7 @@ registry with `wine reg` perturbs it**, because reg.exe runs its own display
 update on the non-virtual desktop. Trust traces from the process under test
 more than a dump taken afterwards.
 
-## `patches/sg/0047-server-admit-a-peer-holding-the-prefix-group.patch`
+## `patches/sg/server/0047-server-admit-a-peer-holding-the-prefix-group.patch`
 
 Patch 0001 admits members of the prefix's group by asking NSS
 (`getgrouplist`). A process can hold the group with no group file saying so
@@ -832,7 +873,7 @@ is admitted who could not already open the prefix. (Found building D1; the
 domain join itself writes the membership into the group file, because greetd's
 `initgroups()` drops pam_group's additions.)
 
-## `patches/sg/0048-server-display-config-keys-stay-writable-when-stamped.patch`
+## `patches/sg/server/0048-server-display-config-keys-stay-writable-when-stamped.patch`
 
 0011 gives the display-config keys (`Control\Video`, `Control\GraphicsDrivers`)
 a user-writable DACL only when a key is **created**; 0024's path that lets
@@ -898,7 +939,7 @@ A prefix owner is an administrator, so on a dev box Edge says "running
 elevated" and relaunches itself de-elevated through the shell
 (`--do-not-de-elevate` avoids it).
 
-## `patches/sg/0055-sandbox-restricted-and-appcontainer-tokens-integrity-levels.patch`
+## `patches/sg/server/0055-sandbox-restricted-and-appcontainer-tokens-integrity-levels.patch`
 
 Chromium's sandbox, which Edge runs by default. It needs restricted tokens,
 integrity levels and, for Edge's renderers, **AppContainer (lowbox)

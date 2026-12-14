@@ -64,7 +64,9 @@ prepare_tree() {
     while read -r p; do
         [[ -z "$p" || "$p" == \#* ]] && continue
         log "  $p"
-        patch -d "$tmp/wine-$WINE_VERSION" -p1 -s -i "$HERE/patches/$p"
+        # --fuzz=0: a patch whose context moved fails here instead of landing in the wrong place
+        # (tools/series-check.py holds the series to the same rule)
+        patch -d "$tmp/wine-$WINE_VERSION" -p1 -s --fuzz=0 -i "$HERE/patches/$p"
     done < "$HERE/patches/series"
     # our own file and folder icons' SVG sources (theme/icons.py), rendered next
     python3 "$HERE/theme/icons.py" "$tmp/wine-$WINE_VERSION" >/dev/null

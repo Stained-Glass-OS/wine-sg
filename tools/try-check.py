@@ -15,7 +15,8 @@ import argparse, glob, os, re, sys
 
 def touched_files(patch_dir):
     files = set()
-    for p in glob.glob(os.path.join(patch_dir, '*.patch')):
+    # patches/sg/<group>/*.patch (and a flat directory, for an older checkout)
+    for p in glob.glob(os.path.join(patch_dir, '**', '*.patch'), recursive=True):
         for line in open(p, errors='replace'):
             if line.startswith('+++ b/') and line.rstrip().endswith('.c'):
                 files.add(line[6:].strip())

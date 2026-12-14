@@ -305,10 +305,9 @@ def main(argv):
                 bad.append("%s:%d: %s" % (rel, no, s.strip()[:160]))
 
     if patches:
-        for f in sorted(os.listdir(patches)):
-            if not f.endswith(".patch"):
-                continue
-            p = os.path.join(patches, f)
+        # patches/sg/<group>/*.patch: walk the group directories
+        found = sorted(os.path.join(d, f) for d, _, fs in os.walk(patches) for f in fs if f.endswith(".patch"))
+        for p in found:
             for no, s, target in patch_strings(open(p, encoding="utf-8", errors="replace").read()):
                 key = "%s:%s" % (os.path.normpath(p), target)
                 if findings_in(s) and not allowed(allow, key, s, used):

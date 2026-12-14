@@ -7,7 +7,9 @@ set -euo pipefail
 HERE=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 . "$HERE/wine-version"
 TARBALL="$HERE/build/wine-$WINE_VERSION.tar.xz"
-key=$( { cat "$HERE/wine-version" "$HERE/patches/series"; cat "$HERE"/patches/*/*.patch; } | sha256sum | cut -c1-16 )
+# every patch the series names, in series order (patches/sg/<group>/ since the series was grouped)
+key=$( { cat "$HERE/wine-version" "$HERE/patches/series"
+         grep -v '^#' "$HERE/patches/series" | grep . | while read -r p; do cat "$HERE/patches/$p"; done; } | sha256sum | cut -c1-16 )
 dest="${TMPDIR:-/var/tmp}/sg-lint-tree-$key"
 if [[ ! -f "$dest/.done" ]]; then
     mkdir -p "$HERE/build"
@@ -18,7 +20,7 @@ if [[ ! -f "$dest/.done" ]]; then
     tar -C "$dest" -xf "$TARBALL"
     while read -r p; do
         [[ -z "$p" || "$p" == \#* ]] && continue
-        patch -d "$dest/wine-$WINE_VERSION" -p1 -s -i "$HERE/patches/$p" >&2
+        patch -d "$dest/wine-$WINE_VERSION" -p1 -s --fuzz=0 -i "$HERE/patches/$p" >&2
     done < "$HERE/patches/series"
     touch "$dest/.done"
     # one tree (~350 MB) per series: every commit made another, and 927 of

@@ -56,10 +56,14 @@ patches in `patches/` in the order `patches/series` gives:
   their original authors' attribution intact. `binutils2.44.patch` is
   load-bearing: without it, Wine built on Debian trixie faults during module
   load and cannot start a process at all (WineHQ bug 57819).
-- `patches/sg/`: Stained Glass OS's own work, about 2,500 patches, one change
-  each with its reason in the patch header. They cover the desktop shell's
-  needs, multiple users on one machine, the elevation broker, installers and
-  applications that did not run, and stubs implemented.
+- `patches/sg/<group>/`: Stained Glass OS's own work, about 3,200 patches, one
+  change each with its reason in the patch header, grouped by the part of Wine
+  they change (`ntdll/`, `server/`, `shell32/`, `explorer/`, ...; one section
+  of `patches/series` per group). They cover the desktop shell's needs,
+  multiple users on one machine, the elevation broker, installers and
+  applications that did not run, and stubs implemented. `patches/INDEX.tsv`
+  lists every patch with its purpose, what it touches and the gate that proves
+  it.
 
 Because each change is its own patch on an unmodified release, what differs
 from upstream Wine is always visible and reviewable patch by patch. Moving to
