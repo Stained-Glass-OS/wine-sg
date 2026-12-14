@@ -4,10 +4,14 @@
  *   glass-probe DIR  -- prints "GLASS <xid>" after negative margins, waits
  *                       for DIR\next, prints "OPAQUE <xid>" after zero margins,
  *                       waits for DIR\done
+ *   glass-probe DIR blur -- the same with DwmEnableBlurBehindWindow on (an empty
+ *                       blur region, as GTK 4 asks for its client-side shadows)
+ *                       and off (8363)
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <windows.h>
 #include <dwmapi.h>
 #include <stdio.h>
+#include <string.h>
 
 #define W 200
 #define H 100
@@ -72,13 +76,23 @@ int main( int argc, char **argv )
 
     hr = DwmExtendFrameIntoClientArea( NULL, NULL );
     printf( "NULLMARGINS %08lx\n", hr );
-    hr = DwmExtendFrameIntoClientArea( hwnd, &glass );
+    if (argc > 2 && !strcmp( argv[2], "blur" ))
+    {
+        DWM_BLURBEHIND bb = { DWM_BB_ENABLE | DWM_BB_BLURREGION, TRUE, CreateRectRgn( 0, 0, -1, -1 ), FALSE };
+        hr = DwmEnableBlurBehindWindow( hwnd, &bb );
+    }
+    else hr = DwmExtendFrameIntoClientArea( hwnd, &glass );
     pump( 1000 );
     printf( "GLASS %08lx %lx\n", hr, (ULONG)(ULONG_PTR)GetPropA( hwnd, "__wine_x11_whole_window" ) );
     fflush( stdout );
     wait_for( argv[1], "next" );
 
-    hr = DwmExtendFrameIntoClientArea( hwnd, &none );
+    if (argc > 2 && !strcmp( argv[2], "blur" ))
+    {
+        DWM_BLURBEHIND bb = { DWM_BB_ENABLE, FALSE, NULL, FALSE };
+        hr = DwmEnableBlurBehindWindow( hwnd, &bb );
+    }
+    else hr = DwmExtendFrameIntoClientArea( hwnd, &none );
     pump( 1000 );
     printf( "OPAQUE %08lx %lx\n", hr, (ULONG)(ULONG_PTR)GetPropA( hwnd, "__wine_x11_whole_window" ) );
     fflush( stdout );

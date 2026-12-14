@@ -5,7 +5,12 @@
 # characters (Up, ChevronDown, Cancel, Refresh; Symbol values as before) -- the same pixels as those
 # characters in DejaVu Sans. NanaZip's address bar Up button and chevron. test/xamlglyphs-probe.c.
 #   WINE=/opt/wine-sg/bin/wine test/xamlglyphs-gate.sh
-# Mutant (dlls/windows.ui.xaml/buttons.c): SG_MUTANT_XAML_NO_GLYPH_STANDINS.
+# Then the same with a "Segoe MDL2 Assets" installed that lacks those glyphs, as SG's own stand-in
+# font (Stained Glass Icons, the caption-button code points only; patches/sg/xaml/8364): the missing
+# glyphs are drawn as standard characters too -- NanaZip's toolbar (Icon="Add", "Accept", ...) was a
+# row of empty squares (i1475).
+# Mutants (dlls/windows.ui.xaml/buttons.c): SG_MUTANT_XAML_NO_GLYPH_STANDINS,
+# SG_MUTANT_ICON_STANDIN_FONT_TRUSTED.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -49,5 +54,38 @@ chk '^row1=1,1,0$' "E70D (ChevronDown) in a fallback list drawn as U+2228"
 chk '^row2=1,1,0$' "E711 E72C (Cancel, Refresh) drawn as U+2715 U+21BB"
 chk '^row3=1,1,0$' "E946 (Info, a Symbol value) still drawn as U+2139"
 chk '^row4=1,1,0$' "E10B (Accept, a Symbol value) still drawn as U+2713"
+# an icon font that is installed but lacks the glyphs (only U+E921, a caption button)
+if python3 -c 'import fontTools' 2>/dev/null; then
+    python3 - "$WINEPREFIX/drive_c/windows/Fonts/sgiconstandin.ttf" <<'PY'
+import sys
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+def box():
+    pen = TTGlyphPen(None)
+    pen.moveTo((100, 0)); pen.lineTo((100, 700)); pen.lineTo((900, 700)); pen.lineTo((900, 0)); pen.closePath()
+    return pen.glyph()
+empty = TTGlyphPen(None).glyph()
+fb = FontBuilder(1000, isTTF=True)
+fb.setupGlyphOrder([".notdef", "space", "chromeMinimize"])
+fb.setupCharacterMap({0x20: "space", 0xE921: "chromeMinimize"})
+fb.setupGlyf({".notdef": box(), "space": empty, "chromeMinimize": box()})
+fb.setupHorizontalMetrics({".notdef": (1000, 100), "space": (500, 0), "chromeMinimize": (1000, 100)})
+fb.setupHorizontalHeader(ascent=875, descent=-125)
+fb.setupNameTable({"familyName": "Segoe MDL2 Assets", "styleName": "Regular"})
+fb.setupOS2(sTypoAscender=875, sTypoDescender=-125, usWinAscent=875, usWinDescent=125)
+fb.setupPost()
+fb.save(sys.argv[1])
+PY
+    "$WINE" reg add 'HKLM\Software\Microsoft\Windows NT\CurrentVersion\Fonts' /v 'Segoe MDL2 Assets (TrueType)' \
+        /d sgiconstandin.ttf /f >/dev/null 2>&1
+    "$WINESERVER" -k 2>/dev/null; "$WINESERVER" -w 2>/dev/null
+    out=$(cd "$WINEPREFIX/drive_c" && WINE_SG_XAML=1 timeout -s KILL 120 "$WINE" xamlglyphs-probe.exe 2>/dev/null </dev/null | tr -d '\r')
+    printf '%s\n' "$out" | sed 's/^/      /'
+    chk '^row0=1,1,0$' "with a Segoe MDL2 Assets that lacks it: E74A (Up) drawn as U+2191"
+    chk '^row2=1,1,0$' "...E711 E72C drawn as U+2715 U+21BB"
+    chk '^row4=1,1,0$' "...E10B (Accept, a Symbol value, NanaZip's toolbar) drawn as U+2713"
+else
+    echo "SKIP  (no fontTools: the installed stand-in font case)"
+fi
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC
