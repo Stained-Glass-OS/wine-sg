@@ -1,8 +1,8 @@
 /* rawdisk-probe: what a Windows program sees of the machine's disks --
  * PhysicalDriveN, geometry, descriptors, SMART (ATA and NVMe), raw reads at
  * the file position, the partition table -- one key=value line each, for
- * wine-sg's test/rawdisk-gate.sh. Built with mingw; argument "write" also
- * tries a write (must be refused). */
+ * wine-sg's test/rawdisk-gate.sh. Built with mingw. It never writes (writes
+ * are test/rawwrite-gate.sh's, on a scratch disk only). */
 #include <windows.h>
 #include <winioctl.h>
 #include <ntddscsi.h>
@@ -192,7 +192,7 @@ static void probe_nvme( int n, HANDLE h )
     else printf( "drive%d.nvme_health=fail error=%lu\n", n, GetLastError() );
 }
 
-static void probe_read( int n, HANDLE h, BOOL try_write )
+static void probe_read( int n, HANDLE h )
 {
     BYTE sector[512], sector2[512];
     LARGE_INTEGER pos, now;
@@ -222,13 +222,6 @@ static void probe_read( int n, HANDLE h, BOOL try_write )
     ok = ReadFile( h, sector, 100, &got, &ov );
     printf( "drive%d.read_unaligned=%s error=%lu\n", n, ok ? "ok" : "refused", ok ? 0 : GetLastError() );
 
-    if (try_write)
-    {
-        memset( &ov, 0, sizeof(ov) );
-        ov.Offset = 4096;
-        ok = WriteFile( h, sector, 512, &got, &ov );
-        printf( "drive%d.write=%s error=%lu\n", n, ok ? "WRITTEN" : "refused", ok ? 0 : GetLastError() );
-    }
 }
 
 static void probe_layout( int n, HANDLE h )
@@ -255,7 +248,6 @@ static void probe_layout( int n, HANDLE h )
 
 int main( int argc, char **argv )
 {
-    BOOL try_write = argc > 1 && !strcmp( argv[1], "write" );
     int n;
 
     setvbuf( stdout, NULL, _IONBF, 0 );
@@ -319,7 +311,7 @@ int main( int argc, char **argv )
         else printf( "drive%d.predict=fail error=%lu\n", n, GetLastError() );
         if (bus == 11 || bus == 3) probe_ata( n, h );
         else if (bus == 17) probe_nvme( n, h );
-        probe_read( n, h, try_write );
+        probe_read( n, h );
         probe_layout( n, h );
         CloseHandle( h );
     }

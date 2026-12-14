@@ -11,7 +11,7 @@
 #     IOCTL_SCSI_PASS_THROUGH), an NVMe disk's Identify and SMART / health log
 #     (IOCTL_STORAGE_QUERY_PROPERTY protocol-specific), IOCTL_STORAGE_PREDICT_FAILURE
 #     -- from a 64-bit and a 32-bit program;
-#   - writing is refused (not yet: ERROR_WRITE_PROTECT), unaligned reads too;
+#   - unaligned reads are refused (writes: test/rawwrite-gate.sh, scratch disk only);
 #   - an administrator who has not elevated (alice) and a standard user (bob)
 #     get ERROR_ACCESS_DENIED opening a disk for reading; they may still ask
 #     it what it is (descriptor), not for its health;
@@ -65,7 +65,7 @@ echo \"\$(readlink -f \$x) \$n\"; done | sort | awk -v d=\$d '\$2 == d { print N
 echo size=\$(blockdev --getsize64 /dev/\$d); echo model=\$(cat /sys/block/\$d/device/model | sed 's/ *\$//'); \
 echo lba1=\$(dd if=/dev/\$d bs=512 skip=1 count=1 2>/dev/null | head -c 8 | od -An -tx1 | tr -d ' \n'); \
 echo lba2=\$(dd if=/dev/\$d bs=512 skip=2 count=1 2>/dev/null | head -c 8 | od -An -tx1 | tr -d ' \n'); \
-echo parts=\$(ls -d /sys/block/\$d/\${d}*[0-9] 2>/dev/null | wc -l); \
+echo parts=\$(for x in /sys/block/\$d/\${d}*[0-9]; do [ -e \$x/size ] && [ \$(cat \$x/size) -gt 2 ] && echo \$x; done | wc -l); \
 echo serial=\$(cat /sys/block/\$d/device/serial 2>/dev/null | sed 's/ *\$//')"
 }
 F_SATA=$(facts "$SATA"); F_NVME=$(facts "$NVME")
@@ -73,7 +73,7 @@ f() { printf '%s\n' "$1" | sed -n "s/^$2=//p"; }
 S=$(f "$F_SATA" index); N=$(f "$F_NVME" index)
 echo "VM: SATA $SATA = PhysicalDrive$S ($(f "$F_SATA" model), $(f "$F_SATA" size) bytes); NVMe $NVME = PhysicalDrive$N ($(f "$F_NVME" model))"
 
-OUT=$(probe sgsystem p64.exe write)
+OUT=$(probe sgsystem p64.exe "")
 printf '%s\n' "$OUT" | sed 's/^/      /'
 g() { printf '%s\n' "$OUT" | grep -a "^drive$1\.$2=" | head -1 | sed "s/^drive$1\.$2=//"; }
 has() { printf '%s\n' "$2" | grep -q -- "$3" && pass "$1" || fail "$1: '$2'"; }
@@ -94,8 +94,9 @@ for d in "$S" "$N"; do
     has "PhysicalDrive$d: the next read goes on from there (LBA 2, position 1536)" "$(g "$d" read_next)" "^ok head=$(f "$F" lba2) position=1536\$"
     has "PhysicalDrive$d: a read at an offset (LBA 0, the MBR's signature)" "$(g "$d" read_lba0)" '^ok signature=55aa'
     has "PhysicalDrive$d: an unaligned read is refused (ERROR_INVALID_PARAMETER)" "$(g "$d" read_unaligned)" '^refused error=87'
-    has "PhysicalDrive$d: writing is refused (ERROR_WRITE_PROTECT)" "$(g "$d" write)" '^refused error=19'
-    has "PhysicalDrive$d: IOCTL_DISK_GET_DRIVE_LAYOUT_EX: the partitions" "$(g "$d" layout)" "^ok style=[gm][pb][tr] count=$(f "$F" parts)\$"
+    has "PhysicalDrive$d: IOCTL_DISK_GET_DRIVE_LAYOUT_EX" "$(g "$d" layout)" "^ok style=[gm][pb][tr] count="
+    has "PhysicalDrive$d: ... its partitions (an extended one's container not counted)" \
+        "$(printf '%s\n' "$OUT" | grep -a -c "^drive$d\.partition[0-9]*=")" "^$(f "$F" parts)\$"
     has "PhysicalDrive$d: a standard handle may not ask for the health log" "$(g "$d" query_health)" '^refused error=5'
     has "PhysicalDrive$d: ... nor IOCTL_STORAGE_PREDICT_FAILURE" "$(g "$d" query_predict)" '^refused error=5'
 done
