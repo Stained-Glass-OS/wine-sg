@@ -1,0 +1,1599 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] mountmgr: the machine's disks as PhysicalDriveN, raw reads and SMART for administrators
+
+On Windows an elevated program opens \\.\PhysicalDriveN, reads raw sectors
+and asks the disk for its health -- CrystalDiskInfo, disk imagers, HD Tune.
+Wine had one made-up Harddisk0 with nothing under it. David's decision
+(2026-12-13, ledger i1439): do it as Windows does, elevated programs only.
+
+- The machine's whole disks (sd*, nvme*n*, vd*, hd*, xvd*, mmcblk*; not
+  removable or USB ones, which UDisks2 still gives a PhysicalDrive as they
+  come) are PhysicalDrive0, 1, ... in the order the buses list them (sysfs
+  path, PCI address first), with the descriptor Windows' disk driver gives
+  them: SYSTEM and Administrators all access, everyone else only
+  READ_CONTROL | SYNCHRONIZE | FILE_READ_ATTRIBUTES (8426 makes the server
+  check it). A machine with no disk keeps the made-up Harddisk0.
+- IRP_MJ_READ: whole sectors (ERROR_INVALID_PARAMETER otherwise), at the
+  offset asked (8427 gives the file position). Writing is refused
+  (STATUS_MEDIA_WRITE_PROTECTED) until Windows' guards for a mounted
+  volume's sectors come with it (ledger).
+- SMART_GET_VERSION, SMART_RCV_DRIVE_DATA (IDENTIFY, SMART READ DATA,
+  THRESHOLDS, READ LOG), SMART_SEND_DRIVE_COMMAND (RETURN STATUS, ENABLE),
+  IOCTL_ATA_PASS_THROUGH, IOCTL_SCSI_PASS_THROUGH with ATA PASS-THROUGH (12)
+  and (16) -- 64- and 32-bit layouts; IOCTL_STORAGE_PREDICT_FAILURE;
+  IOCTL_STORAGE_QUERY_PROPERTY StorageAdapterProperty and the
+  protocol-specific properties (NVMe Identify, the SMART / health and other
+  log pages; ATA IDENTIFY); IOCTL_DISK_GET_DRIVE_LAYOUT_EX (GPT, or the
+  MBR's four entries, read from the disk); IOCTL_SCSI_GET_ADDRESS.
+  The health queries that are FILE_ANY_ACCESS need a handle opened for
+  reading (8428).
+- A volume's IOCTL_STORAGE_GET_DEVICE_NUMBER and disk extents name its
+  disk's PhysicalDrive number; a disk's descriptor has its serial number.
+
+The disk commands are done by sg-session's sg-diskio (read-only, a fixed
+list, for the SYSTEM account only; it hands the disk read-only to mountmgr
+for the sectors): the Windows system's account cannot read a disk node, send
+ATA PASS-THROUGH (CAP_SYS_RAWIO) or read an NVMe log page (CAP_SYS_ADMIN)
+alone. No disk node's permissions change. WINE_SG_DISKIO names another
+helper (tests).
+
+winioctl.h: DRIVE_LAYOUT_INFORMATION_EX/_MBR/_GPT, the SMART structures and
+constants. ntddscsi.h: ATA_PASS_THROUGH_EX. ntddstor.h: the bus types after
+BusTypeRAID, STORAGE_PROTOCOL_*, STORAGE_PREDICT_FAILURE.
+
+Gate: test/rawdisk-gate.sh (QA VM with an AHCI SATA and an NVMe disk: 47
+checks, SYSTEM 64/32-bit vs an unelevated administrator and a standard user).
+Mutants: SG_MUTANT_RAW_DISK_OPEN_TO_ALL, SG_MUTANT_SMART_WITHOUT_READ_ACCESS.
+CrystalDiskInfo 9.9.5 (elevated) shows both disks with their SMART.
+---
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -72,6 +72,9 @@
+     char                 *unix_mount;  /* unix mount point path */
+     char                 *serial;      /* disk serial number */
+     struct volume        *volume;      /* associated volume */
++    BOOL                  raw;         /* a whole disk of the machine's (PhysicalDriveN) */
++    char                 *disk_name;   /* its kernel name (sda, nvme0n1) */
++    int                   raw_fd;      /* the disk, read-only, once opened */
+ };
+ 
+ struct volume
+@@ -647,6 +650,9 @@
+         device->unix_mount     = NULL;
+         device->symlink.Buffer = NULL;
+         device->volume         = volume;
++        device->raw            = FALSE;
++        device->disk_name      = NULL;
++        device->raw_fd         = -1;
+ 
+         if (link_format)
+         {
+@@ -715,6 +721,7 @@
+     free( device->unix_device );
+     free( device->unix_mount );
+     free( device->serial );
++    free( device->disk_name );
+     RtlFreeUnicodeString( &device->name );
+     IoDeleteDevice( device->dev_obj );
+ }
+@@ -1540,6 +1547,734 @@
+     return !MOUNTMGR_CALL( get_disk_info, &params );
+ }
+ 
++/* Stained Glass OS: the machine's disks, as PhysicalDrive0, 1, ... with their
++ * raw sectors and their health (SMART), for administrators -- as on Windows,
++ * where an elevated program (CrystalDiskInfo, a disk imager) opens
++ * \\.\PhysicalDriveN and a standard user is refused. */
++
++NTSTATUS WINAPI ObOpenObjectByPointer( void *, ULONG, PACCESS_STATE, ACCESS_MASK, POBJECT_TYPE, KPROCESSOR_MODE, HANDLE * );
++
++static struct disk_device *raw_disks[MAX_RAW_DISKS];
++static unsigned int raw_disk_count;
++
++/* the PhysicalDrive number of the disk with this kernel name, or -1 */
++static int raw_disk_index( const char *disk_name )
++{
++    unsigned int i;
++
++    if (!disk_name || !disk_name[0]) return -1;
++    for (i = 0; i < raw_disk_count; i++)
++        if (!strcmp( raw_disks[i]->disk_name, disk_name )) return raw_disks[i]->devnum.DeviceNumber;
++    return -1;
++}
++
++/* SYSTEM and Administrators may do anything with a disk; everyone else may
++ * open it only to ask what it is (no FILE_READ_DATA): Windows' disk class
++ * driver gives its disks this descriptor. The server checks it at the open. */
++static void secure_raw_disk( DEVICE_OBJECT *dev_obj )
++{
++    static SID_IDENTIFIER_AUTHORITY nt_authority = { SECURITY_NT_AUTHORITY };
++    static SID_IDENTIFIER_AUTHORITY world_authority = { SECURITY_WORLD_SID_AUTHORITY };
++    union { SID sid; BYTE buffer[SECURITY_MAX_SID_SIZE]; } system_sid, admins_sid, everyone_sid;
++    union { ACL acl; BYTE buffer[256]; } acl;
++    SECURITY_DESCRIPTOR sd;
++    HANDLE handle;
++    NTSTATUS status;
++
++    RtlInitializeSid( &system_sid.sid, &nt_authority, 1 );
++    *RtlSubAuthoritySid( &system_sid.sid, 0 ) = SECURITY_LOCAL_SYSTEM_RID;
++    RtlInitializeSid( &admins_sid.sid, &nt_authority, 2 );
++    *RtlSubAuthoritySid( &admins_sid.sid, 0 ) = SECURITY_BUILTIN_DOMAIN_RID;
++    *RtlSubAuthoritySid( &admins_sid.sid, 1 ) = DOMAIN_ALIAS_RID_ADMINS;
++    RtlInitializeSid( &everyone_sid.sid, &world_authority, 1 );
++    *RtlSubAuthoritySid( &everyone_sid.sid, 0 ) = SECURITY_WORLD_RID;
++
++    RtlCreateAcl( &acl.acl, sizeof(acl), ACL_REVISION );
++    RtlAddAccessAllowedAce( &acl.acl, ACL_REVISION, FILE_ALL_ACCESS, &system_sid.sid );
++    RtlAddAccessAllowedAce( &acl.acl, ACL_REVISION, FILE_ALL_ACCESS, &admins_sid.sid );
++#ifdef SG_MUTANT_RAW_DISK_OPEN_TO_ALL
++    RtlAddAccessAllowedAce( &acl.acl, ACL_REVISION, FILE_ALL_ACCESS, &everyone_sid.sid );
++#else
++    RtlAddAccessAllowedAce( &acl.acl, ACL_REVISION, READ_CONTROL | SYNCHRONIZE | FILE_READ_ATTRIBUTES,
++                            &everyone_sid.sid );
++#endif
++    RtlCreateSecurityDescriptor( &sd, SECURITY_DESCRIPTOR_REVISION );
++    RtlSetDaclSecurityDescriptor( &sd, TRUE, &acl.acl, FALSE );
++
++    if ((status = ObOpenObjectByPointer( dev_obj, OBJ_KERNEL_HANDLE, NULL, WRITE_DAC, NULL, KernelMode, &handle )))
++    {
++        ERR( "cannot secure the disk device: %#lx\n", status );
++        return;
++    }
++    if ((status = NtSetSecurityObject( handle, DACL_SECURITY_INFORMATION, &sd )))
++        ERR( "cannot secure the disk device: %#lx\n", status );
++    NtClose( handle );
++}
++
++/* the disks themselves; a machine with none keeps the made-up Harddisk0 */
++static void create_raw_disks(void)
++{
++    char (*names)[32];
++    unsigned int count = 0, i;
++    struct enum_raw_disks_params params;
++    struct disk_device *device;
++    struct disk_info disk;
++
++    if (!(names = calloc( MAX_RAW_DISKS, sizeof(*names) ))) return;
++    params.names = names;
++    params.max = MAX_RAW_DISKS;
++    params.count = &count;
++    MOUNTMGR_CALL( enum_raw_disks, &params );
++    for (i = 0; i < count; i++)
++    {
++        if (create_disk_device( DEVICE_HARDDISK, &device, NULL )) break;
++        device->raw = TRUE;
++        device->disk_name = strdup( names[i] );
++        if (!(device->unix_device = malloc( strlen( names[i] ) + 6 ))) break;
++        sprintf( device->unix_device, "/dev/%s", names[i] );
++        if (get_disk_info( device, &disk ) && disk.serial[0]) device->serial = strdup( disk.serial );
++        secure_raw_disk( device->dev_obj );
++        raw_disks[raw_disk_count++] = device;
++        TRACE( "PhysicalDrive%lu is %s\n", device->devnum.DeviceNumber, debugstr_a(device->unix_device) );
++    }
++    free( names );
++    if (!raw_disk_count) create_disk_device( DEVICE_HARDDISK, &device, NULL );
++}
++
++static BOOL raw_disk_fd( struct disk_device *dev )
++{
++    struct raw_disk_open_params params;
++
++    if (!dev->raw) return FALSE;
++    if (dev->raw_fd != -1) return TRUE;
++    params.name = dev->disk_name;
++    params.fd = &dev->raw_fd;
++    if (MOUNTMGR_CALL( raw_disk_open, &params )) dev->raw_fd = -1;
++    return dev->raw_fd != -1;
++}
++
++static NTSTATUS raw_disk_read_at( struct disk_device *dev, ULONGLONG offset, void *buffer, ULONG size, ULONG *read )
++{
++    struct raw_disk_read_params params;
++
++    *read = 0;
++    if (!raw_disk_fd( dev )) return STATUS_ACCESS_DENIED;
++    params.fd = dev->raw_fd;
++    params.offset = offset;
++    params.buffer = buffer;
++    params.size = size;
++    params.read = read;
++    return MOUNTMGR_CALL( raw_disk_read, &params );
++}
++
++/* reads from the disk: whole sectors, as Windows' disk driver takes them */
++static NTSTATUS WINAPI harddisk_read( DEVICE_OBJECT *device, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    struct disk_device *dev = device->DeviceExtension;
++    ULONG length = irpsp->Parameters.Read.Length, done = 0;
++    ULONGLONG offset = irpsp->Parameters.Read.ByteOffset.QuadPart;
++    struct disk_info disk;
++    NTSTATUS status;
++
++    EnterCriticalSection( &device_section );
++    if (!dev->raw || !get_disk_info( dev, &disk )) status = STATUS_INVALID_DEVICE_REQUEST;
++    else if ((offset % disk.sector_size) || (length % disk.sector_size)) status = STATUS_INVALID_PARAMETER;
++    else if (offset >= disk.disk_size) status = length ? STATUS_END_OF_FILE : STATUS_SUCCESS;
++    else
++    {
++        if (length > disk.disk_size - offset) length = disk.disk_size - offset;
++        status = raw_disk_read_at( dev, offset, irp->AssociatedIrp.SystemBuffer, length, &done );
++    }
++    LeaveCriticalSection( &device_section );
++
++    irp->IoStatus.Information = done;
++    irp->IoStatus.Status = status;
++    IoCompleteRequest( irp, IO_NO_INCREMENT );
++    return status;
++}
++
++/* writing a disk is left for later: Windows' guards (a mounted volume's
++ * sectors only after FSCTL_LOCK_VOLUME or a dismount) come with it */
++static NTSTATUS WINAPI harddisk_write( DEVICE_OBJECT *device, IRP *irp )
++{
++    struct disk_device *dev = device->DeviceExtension;
++    NTSTATUS status = dev->raw ? STATUS_MEDIA_WRITE_PROTECTED : STATUS_INVALID_DEVICE_REQUEST;
++
++    irp->IoStatus.Information = 0;
++    irp->IoStatus.Status = status;
++    IoCompleteRequest( irp, IO_NO_INCREMENT );
++    return status;
++}
++
++static BOOL raw_disk_is_ata( struct disk_device *dev )
++{
++    struct disk_info disk;
++    return dev->raw && get_disk_info( dev, &disk ) && (disk.bus_type == BusTypeSata || disk.bus_type == BusTypeAta);
++}
++
++static BOOL raw_disk_is_nvme( struct disk_device *dev )
++{
++    struct disk_info disk;
++    return dev->raw && get_disk_info( dev, &disk ) && disk.bus_type == BusTypeNvme;
++}
++
++/* an ATA command for the disk, by sg-diskio; regs: features, count, lba low,
++ * lba mid, lba high, device, command; out: error, count, lba low, lba mid,
++ * lba high, device, status */
++static NTSTATUS raw_disk_ata( struct disk_device *dev, const BYTE *regs, BYTE *out, void *data, ULONG size, ULONG *returned )
++{
++    struct raw_disk_command_params params;
++    ULONG got = 0;
++    NTSTATUS status;
++
++    memset( &params, 0, sizeof(params) );
++    params.name = dev->disk_name;
++    params.kind = RAW_DISK_ATA;
++    memcpy( params.regs, regs, 7 );
++    params.data = data;
++    params.size = size;
++    params.returned = &got;
++    if (!(status = MOUNTMGR_CALL( raw_disk_command, &params ))) memcpy( out, params.out_regs, 8 );
++    if (returned) *returned = got;
++    return status;
++}
++
++static NTSTATUS raw_disk_nvme( struct disk_device *dev, enum raw_disk_command_kind kind, ULONG arg1, ULONG arg2,
++                               void *data, ULONG size, ULONG *returned )
++{
++    struct raw_disk_command_params params;
++
++    memset( &params, 0, sizeof(params) );
++    params.name = dev->disk_name;
++    params.kind = kind;
++    params.arg1 = arg1;
++    params.arg2 = arg2;
++    params.data = data;
++    params.size = size;
++    params.returned = returned;
++    return MOUNTMGR_CALL( raw_disk_command, &params );
++}
++
++/* how much an ATA command brings back: the commands sg-diskio does */
++static ULONG ata_data_size( const BYTE *regs )
++{
++    switch (regs[6])
++    {
++    case ID_CMD:
++    case ATAPI_ID_CMD:
++        return 512;
++    case SMART_CMD:
++        switch (regs[0])
++        {
++        case READ_ATTRIBUTES:
++        case READ_THRESHOLDS:
++            return 512;
++        case SMART_READ_LOG:
++            return (regs[1] ? regs[1] : 1) * 512;
++        }
++        return 0;
++    case 0x2f:  /* READ LOG EXT */
++        return (regs[1] ? regs[1] : 1) * 512;
++    }
++    return 0;
++}
++
++static BOOL check_read_access( IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++#ifdef SG_MUTANT_SMART_WITHOUT_READ_ACCESS
++    return TRUE;
++#endif
++    return irpsp->FileObject && irpsp->FileObject->ReadAccess;
++}
++
++/* SMART_GET_VERSION: an ATA disk answers IDENTIFY and SMART */
++static NTSTATUS smart_get_version( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    GETVERSIONINPARAMS *version = irp->AssociatedIrp.SystemBuffer;
++
++    if (!raw_disk_is_ata( dev )) return STATUS_INVALID_DEVICE_REQUEST;
++    if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*version)) return STATUS_BUFFER_TOO_SMALL;
++    memset( version, 0, sizeof(*version) );
++    version->bVersion = 1;
++    version->bRevision = 1;
++    version->bIDEDeviceMap = 1;
++    version->fCapabilities = CAP_ATA_ID_CMD | CAP_SMART_CMD;
++    irp->IoStatus.Information = sizeof(*version);
++    return STATUS_SUCCESS;
++}
++
++/* SMART_RCV_DRIVE_DATA (IDENTIFY, SMART READ DATA/THRESHOLDS/LOG) and
++ * SMART_SEND_DRIVE_COMMAND (SMART ENABLE, RETURN STATUS) */
++static NTSTATUS smart_command( struct disk_device *dev, IRP *irp, BOOL receive )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    const ULONG header = offsetof( SENDCMDOUTPARAMS, bBuffer );
++    ULONG out_len = irpsp->Parameters.DeviceIoControl.OutputBufferLength, size, got = 0;
++    SENDCMDINPARAMS in;
++    SENDCMDOUTPARAMS *out = irp->AssociatedIrp.SystemBuffer;
++    BYTE regs[7], result[8];
++    NTSTATUS status;
++
++    if (!raw_disk_is_ata( dev )) return STATUS_INVALID_DEVICE_REQUEST;
++    if (irpsp->Parameters.DeviceIoControl.InputBufferLength < offsetof( SENDCMDINPARAMS, bBuffer ))
++        return STATUS_INVALID_PARAMETER;
++    memcpy( &in, irp->AssociatedIrp.SystemBuffer, offsetof( SENDCMDINPARAMS, bBuffer ) );
++
++    regs[0] = in.irDriveRegs.bFeaturesReg;
++    regs[1] = in.irDriveRegs.bSectorCountReg;
++    regs[2] = in.irDriveRegs.bSectorNumberReg;
++    regs[3] = in.irDriveRegs.bCylLowReg;
++    regs[4] = in.irDriveRegs.bCylHighReg;
++    regs[5] = in.irDriveRegs.bDriveHeadReg;
++    regs[6] = in.irDriveRegs.bCommandReg;
++    size = receive ? ata_data_size( regs ) : 0;
++    if (receive && !size) return STATUS_INVALID_PARAMETER;
++    if (out_len < header + (receive ? size : sizeof(IDEREGS))) return STATUS_BUFFER_TOO_SMALL;
++
++    memset( out, 0, header );
++    if ((status = raw_disk_ata( dev, regs, result, out->bBuffer, size, &got ))) return status;
++    if (result[6] & 0x01)  /* the disk said no */
++    {
++        out->DriverStatus.bDriverError = SMART_IDE_ERROR;
++        out->DriverStatus.bIDEError = result[0];
++        irp->IoStatus.Information = header;
++        return STATUS_SUCCESS;
++    }
++    if (receive)
++    {
++        out->cBufferSize = got;
++        irp->IoStatus.Information = header + got;
++    }
++    else
++    {
++        IDEREGS *ide = (IDEREGS *)out->bBuffer;
++        ide->bFeaturesReg = result[0];
++        ide->bSectorCountReg = result[1];
++        ide->bSectorNumberReg = result[2];
++        ide->bCylLowReg = result[3];
++        ide->bCylHighReg = result[4];
++        ide->bDriveHeadReg = result[5];
++        ide->bCommandReg = result[6];
++        ide->bReserved = 0;
++        out->cBufferSize = sizeof(IDEREGS);
++        irp->IoStatus.Information = header + sizeof(IDEREGS);
++    }
++    return STATUS_SUCCESS;
++}
++
++/* ATA_PASS_THROUGH_EX as a 32-bit program lays it out */
++typedef struct
++{
++    USHORT Length;
++    USHORT AtaFlags;
++    UCHAR  PathId, TargetId, Lun, ReservedAsUchar;
++    ULONG  DataTransferLength;
++    ULONG  TimeOutValue;
++    ULONG  ReservedAsUlong;
++    ULONG  DataBufferOffset;
++    UCHAR  PreviousTaskFile[8];
++    UCHAR  CurrentTaskFile[8];
++} ATA_PASS_THROUGH_EX32;
++
++static BOOL irp_is_32bit( IRP *irp )
++{
++#ifdef _WIN64
++    return IoIs32bitProcess( irp );
++#else
++    return TRUE;
++#endif
++}
++
++/* IOCTL_ATA_PASS_THROUGH: the data comes back in the same buffer, at
++ * DataBufferOffset; the registers come back in CurrentTaskFile */
++static NTSTATUS ata_pass_through( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    ULONG in_len = irpsp->Parameters.DeviceIoControl.InputBufferLength;
++    ULONG out_len = irpsp->Parameters.DeviceIoControl.OutputBufferLength;
++    BYTE *buffer = irp->AssociatedIrp.SystemBuffer;
++    BOOL wow64 = irp_is_32bit( irp );
++    ULONG header = wow64 ? sizeof(ATA_PASS_THROUGH_EX32) : sizeof(ATA_PASS_THROUGH_EX);
++    ULONG flags, length, offset, size, got = 0, i;
++    BYTE regs[7], previous[8], result[8], *task;
++    NTSTATUS status;
++
++    if (!raw_disk_is_ata( dev )) return STATUS_INVALID_DEVICE_REQUEST;
++    if (in_len < header || out_len < header) return STATUS_INVALID_PARAMETER;
++    if (wow64)
++    {
++        ATA_PASS_THROUGH_EX32 *apt = (ATA_PASS_THROUGH_EX32 *)buffer;
++        flags = apt->AtaFlags;
++        length = apt->DataTransferLength;
++        offset = apt->DataBufferOffset;
++        memcpy( previous, apt->PreviousTaskFile, 8 );
++        task = apt->CurrentTaskFile;
++    }
++    else
++    {
++        ATA_PASS_THROUGH_EX *apt = (ATA_PASS_THROUGH_EX *)buffer;
++        flags = apt->AtaFlags;
++        length = apt->DataTransferLength;
++        offset = apt->DataBufferOffset;
++        memcpy( previous, apt->PreviousTaskFile, 8 );
++        task = apt->CurrentTaskFile;
++    }
++    if (flags & ATA_FLAGS_DATA_OUT) return STATUS_NOT_SUPPORTED;  /* nothing is written to a disk yet */
++    for (i = 0; i < 8; i++) if (previous[i]) return STATUS_NOT_SUPPORTED;
++    memcpy( regs, task, 7 );
++    size = ata_data_size( regs );
++    if (flags & ATA_FLAGS_DATA_IN)
++    {
++        if (!size || length < size) return STATUS_INVALID_PARAMETER;
++        if (offset < header || offset > out_len || out_len - offset < size) return STATUS_INVALID_PARAMETER;
++    }
++    else size = 0;
++
++    if ((status = raw_disk_ata( dev, regs, result, size ? buffer + offset : NULL, size, &got ))) return status;
++    task[0] = result[0];
++    for (i = 1; i < 7; i++) task[i] = result[i];
++    task[7] = 0;
++    if (wow64) ((ATA_PASS_THROUGH_EX32 *)buffer)->DataTransferLength = got;
++    else ((ATA_PASS_THROUGH_EX *)buffer)->DataTransferLength = got;
++    irp->IoStatus.Information = size ? offset + got : header;
++    return STATUS_SUCCESS;
++}
++
++typedef struct
++{
++    USHORT Length;
++    UCHAR  ScsiStatus, PathId, TargetId, Lun, CdbLength, SenseInfoLength, DataIn;
++    ULONG  DataTransferLength;
++    ULONG  TimeOutValue;
++    ULONG  DataBufferOffset;
++    ULONG  SenseInfoOffset;
++    UCHAR  Cdb[16];
++} SCSI_PASS_THROUGH32;
++
++/* IOCTL_SCSI_PASS_THROUGH: the SCSI ATA PASS-THROUGH commands (ATA_12,
++ * ATA_16), for the ATA commands above */
++static NTSTATUS scsi_pass_through( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    ULONG in_len = irpsp->Parameters.DeviceIoControl.InputBufferLength;
++    ULONG out_len = irpsp->Parameters.DeviceIoControl.OutputBufferLength;
++    BYTE *buffer = irp->AssociatedIrp.SystemBuffer;
++    BOOL wow64 = irp_is_32bit( irp );
++    ULONG header = wow64 ? sizeof(SCSI_PASS_THROUGH32) : sizeof(SCSI_PASS_THROUGH);
++    ULONG length, offset, size, got = 0;
++    BYTE cdb[16], regs[7], result[8], data_in, cdb_len;
++    NTSTATUS status;
++
++    if (!raw_disk_is_ata( dev )) return STATUS_INVALID_DEVICE_REQUEST;
++    if (in_len < header || out_len < header) return STATUS_INVALID_PARAMETER;
++    if (wow64)
++    {
++        SCSI_PASS_THROUGH32 *spt = (SCSI_PASS_THROUGH32 *)buffer;
++        length = spt->DataTransferLength;
++        offset = spt->DataBufferOffset;
++        data_in = spt->DataIn;
++        cdb_len = spt->CdbLength;
++        memcpy( cdb, spt->Cdb, 16 );
++    }
++    else
++    {
++        SCSI_PASS_THROUGH *spt = (SCSI_PASS_THROUGH *)buffer;
++        length = spt->DataTransferLength;
++        offset = spt->DataBufferOffset;
++        data_in = spt->DataIn;
++        cdb_len = spt->CdbLength;
++        memcpy( cdb, spt->Cdb, 16 );
++    }
++    if (cdb[0] == 0x85 && cdb_len >= 16)  /* ATA PASS-THROUGH (16) */
++    {
++        if ((cdb[1] & 1) && (cdb[3] || cdb[5] || cdb[7] || cdb[9] || cdb[11])) return STATUS_NOT_SUPPORTED;
++        regs[0] = cdb[4]; regs[1] = cdb[6]; regs[2] = cdb[8]; regs[3] = cdb[10];
++        regs[4] = cdb[12]; regs[5] = cdb[13]; regs[6] = cdb[14];
++    }
++    else if (cdb[0] == 0xa1 && cdb_len >= 12)  /* ATA PASS-THROUGH (12) */
++    {
++        regs[0] = cdb[3]; regs[1] = cdb[4]; regs[2] = cdb[5]; regs[3] = cdb[6];
++        regs[4] = cdb[7]; regs[5] = cdb[8]; regs[6] = cdb[9];
++    }
++    else return STATUS_NOT_SUPPORTED;
++    if (data_in == SCSI_IOCTL_DATA_OUT && length) return STATUS_NOT_SUPPORTED;
++
++    size = ata_data_size( regs );
++    if (length && size)
++    {
++        if (length < size) size = 0;
++        if (offset < header || offset > out_len || out_len - offset < size) return STATUS_INVALID_PARAMETER;
++    }
++    else size = 0;
++    if ((status = raw_disk_ata( dev, regs, result, size ? buffer + offset : NULL, size, &got ))) return status;
++    if (wow64)
++    {
++        SCSI_PASS_THROUGH32 *spt = (SCSI_PASS_THROUGH32 *)buffer;
++        spt->ScsiStatus = (result[6] & 0x01) ? 0x02 : 0;  /* CHECK CONDITION when the disk said no */
++        spt->DataTransferLength = got;
++    }
++    else
++    {
++        SCSI_PASS_THROUGH *spt = (SCSI_PASS_THROUGH *)buffer;
++        spt->ScsiStatus = (result[6] & 0x01) ? 0x02 : 0;
++        spt->DataTransferLength = got;
++    }
++    irp->IoStatus.Information = size ? offset + got : header;
++    return STATUS_SUCCESS;
++}
++
++/* IOCTL_STORAGE_PREDICT_FAILURE: the disk's own verdict, and its SMART data */
++static NTSTATUS predict_failure( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    STORAGE_PREDICT_FAILURE *predict = irp->AssociatedIrp.SystemBuffer;
++    BYTE regs[7] = { RETURN_SMART_STATUS, 0, 0, SMART_CYL_LOW, SMART_CYL_HI, 0xa0, SMART_CMD }, result[8];
++    BYTE log[512];
++    ULONG got = 0;
++    NTSTATUS status;
++
++    if (!dev->raw) return STATUS_INVALID_DEVICE_REQUEST;
++    if (!check_read_access( irp )) return STATUS_ACCESS_DENIED;
++    if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*predict)) return STATUS_BUFFER_TOO_SMALL;
++    memset( predict, 0, sizeof(*predict) );
++    if (raw_disk_is_nvme( dev ))
++    {
++        if ((status = raw_disk_nvme( dev, RAW_DISK_NVME_LOG, 2, 0xffffffff, log, sizeof(log), &got ))) return status;
++        predict->PredictFailure = got && log[0] != 0;  /* critical warning */
++        memcpy( predict->VendorSpecific, log, got );
++    }
++    else if (raw_disk_is_ata( dev ))
++    {
++        if ((status = raw_disk_ata( dev, regs, result, NULL, 0, NULL ))) return status;
++        /* a threshold exceeded turns the LBA's middle bytes to F4 2C */
++        predict->PredictFailure = result[3] == 0xf4 && result[4] == 0x2c;
++        regs[0] = READ_ATTRIBUTES;
++        raw_disk_ata( dev, regs, result, predict->VendorSpecific, 512, NULL );
++    }
++    else return STATUS_INVALID_DEVICE_REQUEST;
++    irp->IoStatus.Information = sizeof(*predict);
++    return STATUS_SUCCESS;
++}
++
++/* IOCTL_STORAGE_QUERY_PROPERTY's StorageAdapterProtocolSpecificProperty and
++ * StorageDeviceProtocolSpecificProperty: NVMe Identify and log pages (the
++ * SMART / health log), ATA IDENTIFY -- what CrystalDiskInfo reads */
++static NTSTATUS query_protocol_specific( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    ULONG in_len = irpsp->Parameters.DeviceIoControl.InputBufferLength;
++    ULONG out_len = irpsp->Parameters.DeviceIoControl.OutputBufferLength;
++    const ULONG base = offsetof( STORAGE_PROTOCOL_DATA_DESCRIPTOR, ProtocolSpecificData );
++    STORAGE_PROTOCOL_DATA_DESCRIPTOR *desc = irp->AssociatedIrp.SystemBuffer;
++    STORAGE_PROTOCOL_SPECIFIC_DATA in;
++    ULONG length, got = 0;
++    BYTE *data, regs[7] = { 0, 1, 0, 0, 0, 0xa0, ID_CMD }, result[8];
++    NTSTATUS status;
++
++    if (!dev->raw) return STATUS_NOT_SUPPORTED;
++    if (!check_read_access( irp )) return STATUS_ACCESS_DENIED;
++    if (in_len < offsetof( STORAGE_PROPERTY_QUERY, AdditionalParameters ) + sizeof(in)) return STATUS_INVALID_PARAMETER;
++    memcpy( &in, (BYTE *)irp->AssociatedIrp.SystemBuffer + offsetof( STORAGE_PROPERTY_QUERY, AdditionalParameters ), sizeof(in) );
++    if (in.ProtocolDataOffset < sizeof(in)) return STATUS_INVALID_PARAMETER;
++    if (out_len < base + in.ProtocolDataOffset) return STATUS_BUFFER_TOO_SMALL;
++    length = min( in.ProtocolDataLength, out_len - base - in.ProtocolDataOffset );
++    data = (BYTE *)desc + base + in.ProtocolDataOffset;
++
++    if (in.ProtocolType == ProtocolTypeNvme && raw_disk_is_nvme( dev ))
++    {
++        if (in.DataType == NVMeDataTypeIdentify)
++        {
++            if (in.ProtocolDataRequestValue > 2 || length < 4096) return STATUS_INVALID_PARAMETER;
++            status = raw_disk_nvme( dev, RAW_DISK_NVME_IDENTIFY, in.ProtocolDataRequestValue,
++                                    in.ProtocolDataRequestValue ? 0 : in.ProtocolDataRequestSubValue,
++                                    data, 4096, &got );
++        }
++        else if (in.DataType == NVMeDataTypeLogPage)
++        {
++            /* the controller's log, at its start (a SubValue past 0 asks for an offset) */
++            if (in.ProtocolDataRequestSubValue && in.ProtocolDataRequestSubValue != 0xffffffff)
++                return STATUS_NOT_SUPPORTED;
++            length = min( length, 4096 ) & ~3;
++            if (!length) return STATUS_INVALID_PARAMETER;
++            status = raw_disk_nvme( dev, RAW_DISK_NVME_LOG, in.ProtocolDataRequestValue, 0xffffffff, data, length, &got );
++        }
++        else return STATUS_NOT_SUPPORTED;
++    }
++    else if (in.ProtocolType == ProtocolTypeAta && raw_disk_is_ata( dev ) && in.DataType == AtaDataTypeIdentify)
++    {
++        if (length < 512) return STATUS_INVALID_PARAMETER;
++        status = raw_disk_ata( dev, regs, result, data, 512, &got );
++        if (!status && (result[6] & 0x01)) status = STATUS_IO_DEVICE_ERROR;
++    }
++    else return STATUS_NOT_SUPPORTED;
++    if (status) return status;
++
++    desc->Version = sizeof(*desc);
++    desc->Size = sizeof(*desc);
++    desc->ProtocolSpecificData = in;
++    desc->ProtocolSpecificData.ProtocolDataLength = got;
++    desc->ProtocolSpecificData.FixedProtocolReturnData = 0;
++    irp->IoStatus.Information = base + in.ProtocolDataOffset + got;
++    return STATUS_SUCCESS;
++}
++
++static ULONGLONG get_le64( const BYTE *p )
++{
++    return p[0] | (p[1] << 8) | (p[2] << 16) | ((ULONGLONG)p[3] << 24) | ((ULONGLONG)p[4] << 32) |
++           ((ULONGLONG)p[5] << 40) | ((ULONGLONG)p[6] << 48) | ((ULONGLONG)p[7] << 56);
++}
++
++static ULONG get_le32( const BYTE *p )
++{
++    return p[0] | (p[1] << 8) | (p[2] << 16) | ((ULONG)p[3] << 24);
++}
++
++/* IOCTL_DISK_GET_DRIVE_LAYOUT_EX: the partition table, read from the disk
++ * (GPT, or the MBR's four entries) */
++static NTSTATUS get_drive_layout( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    ULONG out_len = irpsp->Parameters.DeviceIoControl.OutputBufferLength;
++    DRIVE_LAYOUT_INFORMATION_EX *layout;
++    struct disk_info disk;
++    BYTE *sectors = NULL, *entries = NULL;
++    ULONG got, count = 0, i, ss, entry_size = 0, entry_count = 0, size;
++    BOOL gpt = FALSE;
++    NTSTATUS status;
++
++    if (!dev->raw || !get_disk_info( dev, &disk )) return STATUS_INVALID_DEVICE_REQUEST;
++    ss = disk.sector_size;
++    if (!(sectors = malloc( 2 * ss ))) return STATUS_NO_MEMORY;
++    if ((status = raw_disk_read_at( dev, 0, sectors, 2 * ss, &got ))) goto done;
++    if (got < 2 * ss) { status = STATUS_IO_DEVICE_ERROR; goto done; }
++
++    if (sectors[510] == 0x55 && sectors[511] == 0xaa)
++    {
++        for (i = 0; i < 4; i++) if (sectors[446 + 16 * i + 4] == 0xee) gpt = TRUE;
++        if (gpt && memcmp( sectors + ss, "EFI PART", 8 )) gpt = FALSE;
++    }
++    if (gpt)
++    {
++        BYTE *hdr = sectors + ss;
++        entry_count = get_le32( hdr + 80 );
++        entry_size = get_le32( hdr + 84 );
++        if (entry_size < 128 || entry_size > 4096 || !entry_count || entry_count > 1024)
++        {
++            status = STATUS_DISK_CORRUPT_ERROR;
++            goto done;
++        }
++        size = (entry_count * entry_size + ss - 1) / ss * ss;
++        if (!(entries = malloc( size ))) { status = STATUS_NO_MEMORY; goto done; }
++        if ((status = raw_disk_read_at( dev, get_le64( hdr + 72 ) * ss, entries, size, &got ))) goto done;
++        if (got < entry_count * entry_size) { status = STATUS_IO_DEVICE_ERROR; goto done; }
++        for (i = 0; i < entry_count; i++)
++        {
++            static const BYTE zero[16];
++            if (memcmp( entries + i * entry_size, zero, 16 )) count++;
++        }
++    }
++    else if (sectors[510] == 0x55 && sectors[511] == 0xaa) count = 4;
++
++    size = offsetof( DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry[count] );
++    if (!count) size = offsetof( DRIVE_LAYOUT_INFORMATION_EX, PartitionEntry );
++    if (out_len < size)
++    {
++        status = STATUS_BUFFER_TOO_SMALL;
++        goto done;
++    }
++    layout = irp->AssociatedIrp.SystemBuffer;
++    memset( layout, 0, size );
++    layout->PartitionCount = count;
++    if (gpt)
++    {
++        BYTE *hdr = sectors + ss;
++        ULONG n = 0;
++        layout->PartitionStyle = PARTITION_STYLE_GPT;
++        memcpy( &layout->Gpt.DiskId, hdr + 56, sizeof(GUID) );
++        layout->Gpt.StartingUsableOffset.QuadPart = get_le64( hdr + 40 ) * ss;
++        layout->Gpt.UsableLength.QuadPart = (get_le64( hdr + 48 ) - get_le64( hdr + 40 ) + 1) * ss;
++        layout->Gpt.MaxPartitionCount = entry_count;
++        for (i = 0; i < entry_count && n < count; i++)
++        {
++            static const BYTE zero[16];
++            BYTE *e = entries + i * entry_size;
++            PARTITION_INFORMATION_EX *part = &layout->PartitionEntry[n];
++
++            if (!memcmp( e, zero, 16 )) continue;
++            part->PartitionStyle = PARTITION_STYLE_GPT;
++            part->StartingOffset.QuadPart = get_le64( e + 32 ) * ss;
++            part->PartitionLength.QuadPart = (get_le64( e + 40 ) - get_le64( e + 32 ) + 1) * ss;
++            part->PartitionNumber = ++n;
++            memcpy( &part->Gpt.PartitionType, e, sizeof(GUID) );
++            memcpy( &part->Gpt.PartitionId, e + 16, sizeof(GUID) );
++            part->Gpt.Attributes = get_le64( e + 48 );
++            memcpy( part->Gpt.Name, e + 56, sizeof(part->Gpt.Name) );
++        }
++    }
++    else if (count)
++    {
++        layout->PartitionStyle = PARTITION_STYLE_MBR;
++        layout->Mbr.Signature = get_le32( sectors + 440 );
++        for (i = 0; i < 4; i++)
++        {
++            BYTE *e = sectors + 446 + 16 * i;
++            PARTITION_INFORMATION_EX *part = &layout->PartitionEntry[i];
++
++            part->PartitionStyle = PARTITION_STYLE_MBR;
++            if (!e[4]) continue;
++            part->StartingOffset.QuadPart = (ULONGLONG)get_le32( e + 8 ) * ss;
++            part->PartitionLength.QuadPart = (ULONGLONG)get_le32( e + 12 ) * ss;
++            part->PartitionNumber = i + 1;
++            part->Mbr.PartitionType = e[4];
++            part->Mbr.BootIndicator = e[0] == 0x80;
++            part->Mbr.RecognizedPartition = TRUE;
++            part->Mbr.HiddenSectors = get_le32( e + 8 );
++        }
++    }
++    else layout->PartitionStyle = PARTITION_STYLE_RAW;
++    irp->IoStatus.Information = size;
++    status = STATUS_SUCCESS;
++
++done:
++    free( sectors );
++    free( entries );
++    return status;
++}
++
++/* IOCTL_SCSI_GET_ADDRESS: each disk its own port, as on a machine of one
++ * disk per controller */
++static NTSTATUS get_scsi_address( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    SCSI_ADDRESS *addr = irp->AssociatedIrp.SystemBuffer;
++
++    if (!dev->raw) return STATUS_INVALID_DEVICE_REQUEST;
++    if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*addr)) return STATUS_BUFFER_TOO_SMALL;
++    memset( addr, 0, sizeof(*addr) );
++    addr->Length = sizeof(*addr);
++    addr->PortNumber = dev->devnum.DeviceNumber;
++    irp->IoStatus.Information = sizeof(*addr);
++    return STATUS_SUCCESS;
++}
++
++/* the disk number and partition number of a volume, as its disk's PhysicalDrive */
++static void volume_device_number( struct disk_device *dev, STORAGE_DEVICE_NUMBER *devnum )
++{
++    struct disk_info disk;
++    int index;
++
++    *devnum = dev->devnum;
++    if (dev->type == DEVICE_HARDDISK_VOL && get_disk_info( dev, &disk ) &&
++        (index = raw_disk_index( disk.disk_name )) != -1)
++    {
++        devnum->DeviceNumber = index;
++        devnum->PartitionNumber = disk.partition_number;
++    }
++}
++
+ static NTSTATUS query_property( struct disk_device *device, IRP *irp )
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+@@ -1625,6 +2360,44 @@
+ 
+         break;
+     }
++    case StorageAdapterProperty:
++    {
++        STORAGE_ADAPTER_DESCRIPTOR *d = irp->AssociatedIrp.SystemBuffer;
++        struct disk_info info;
++
++        if (!device->raw || !get_disk_info( device, &info ))
++        {
++            status = STATUS_NOT_SUPPORTED;
++            break;
++        }
++        if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(STORAGE_DESCRIPTOR_HEADER))
++            status = STATUS_INVALID_PARAMETER;
++        else if (irpsp->Parameters.DeviceIoControl.OutputBufferLength < sizeof(*d))
++        {
++            d->Version = d->Size = sizeof(*d);
++            irp->IoStatus.Information = sizeof(STORAGE_DESCRIPTOR_HEADER);
++            status = STATUS_SUCCESS;
++        }
++        else
++        {
++            /* the controller the disk hangs from: its bus, as the device's */
++            memset( d, 0, sizeof(*d) );
++            d->Version = d->Size = sizeof(*d);
++            d->MaximumTransferLength = 0x100000;
++            d->MaximumPhysicalPages = 0x100;
++            d->AlignmentMask = info.sector_size - 1;
++            d->CommandQueueing = TRUE;
++            d->AcceleratedTransfer = TRUE;
++            d->BusType = info.bus_type;
++            irp->IoStatus.Information = sizeof(*d);
++            status = STATUS_SUCCESS;
++        }
++        break;
++    }
++    case StorageAdapterProtocolSpecificProperty:
++    case StorageDeviceProtocolSpecificProperty:
++        status = query_protocol_specific( device, irp );
++        break;
+     case StorageDeviceSeekPenaltyProperty:
+     {
+         DEVICE_SEEK_PENALTY_DESCRIPTOR *d = irp->AssociatedIrp.SystemBuffer;
+@@ -1953,8 +2726,10 @@
+     case IOCTL_STORAGE_GET_DEVICE_NUMBER:
+     {
+         DWORD len = min( sizeof(dev->devnum), irpsp->Parameters.DeviceIoControl.OutputBufferLength );
++        STORAGE_DEVICE_NUMBER devnum;
+ 
+-        memcpy( irp->AssociatedIrp.SystemBuffer, &dev->devnum, len );
++        volume_device_number( dev, &devnum );
++        memcpy( irp->AssociatedIrp.SystemBuffer, &devnum, len );
+         irp->IoStatus.Information = len;
+         status = STATUS_SUCCESS;
+         break;
+@@ -1971,14 +2746,17 @@
+         memset( irp->AssociatedIrp.SystemBuffer, 0, len );
+         if (get_disk_info( dev, &disk ))
+         {
++            STORAGE_DEVICE_NUMBER devnum;
++
+             if (len < sizeof(*extents))
+             {
+                 status = STATUS_BUFFER_TOO_SMALL;
+                 break;
+             }
+             /* one extent: the partition, on its disk */
++            volume_device_number( dev, &devnum );
+             extents->NumberOfDiskExtents = 1;
+-            extents->Extents[0].DiskNumber = dev->devnum.DeviceNumber;
++            extents->Extents[0].DiskNumber = devnum.DeviceNumber;
+             extents->Extents[0].StartingOffset.QuadPart = disk.partition_start;
+             extents->Extents[0].ExtentLength.QuadPart = disk.partition_size;
+             irp->IoStatus.Information = sizeof(*extents);
+@@ -2049,6 +2827,30 @@
+     case IOCTL_STORAGE_QUERY_PROPERTY:
+         status = query_property( dev, irp );
+         break;
++    case SMART_GET_VERSION:
++        status = smart_get_version( dev, irp );
++        break;
++    case SMART_RCV_DRIVE_DATA:
++        status = smart_command( dev, irp, TRUE );
++        break;
++    case SMART_SEND_DRIVE_COMMAND:
++        status = smart_command( dev, irp, FALSE );
++        break;
++    case IOCTL_ATA_PASS_THROUGH:
++        status = ata_pass_through( dev, irp );
++        break;
++    case IOCTL_SCSI_PASS_THROUGH:
++        status = scsi_pass_through( dev, irp );
++        break;
++    case IOCTL_STORAGE_PREDICT_FAILURE:
++        status = predict_failure( dev, irp );
++        break;
++    case IOCTL_DISK_GET_DRIVE_LAYOUT_EX:
++        status = get_drive_layout( dev, irp );
++        break;
++    case IOCTL_SCSI_GET_ADDRESS:
++        status = get_scsi_address( dev, irp );
++        break;
+     default:
+     {
+         ULONG code = irpsp->Parameters.DeviceIoControl.IoControlCode;
+@@ -2068,14 +2870,15 @@
+ /* driver entry point for the harddisk driver */
+ NTSTATUS WINAPI harddisk_driver_entry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
+ {
+-    struct disk_device *device;
+-
+     harddisk_driver = driver;
+     driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = harddisk_ioctl;
+     driver->MajorFunction[IRP_MJ_QUERY_VOLUME_INFORMATION] = harddisk_query_volume;
++    driver->MajorFunction[IRP_MJ_READ] = harddisk_read;
++    driver->MajorFunction[IRP_MJ_WRITE] = harddisk_write;
+ 
+-    /* create a harddisk0 device that isn't assigned to any drive */
+-    create_disk_device( DEVICE_HARDDISK, &device, NULL );
++    /* Stained Glass OS: the machine's disks as PhysicalDrive0, 1, ... (a
++     * harddisk0 device that isn't assigned to any drive when it has none) */
++    create_raw_disks();
+ 
+     create_drive_devices();
+ 
+--- a/dlls/mountmgr.sys/unixlib.c
++++ b/dlls/mountmgr.sys/unixlib.c
+@@ -34,6 +34,9 @@
+ #include <dirent.h>
+ #include <limits.h>
+ #include <sys/sysmacros.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <spawn.h>
+ #endif
+ #ifdef HAVE_SYS_STATFS_H
+ #include <sys/statfs.h>
+@@ -695,12 +698,23 @@
+     info->physical_sector_size = read_sys_ulonglong( disk, "queue/physical_block_size" );
+     if (!info->sector_size) info->sector_size = 512;
+     if (!info->physical_sector_size) info->physical_sector_size = info->sector_size;
++    snprintf( info->disk_name, sizeof(info->disk_name), "%s", strrchr( disk, '/' ) + 1 );
++    /* the serial number: the disk's own (NVMe, virtio), else as udev read it (ATA, SCSI) below */
++    if (!read_sys_string( disk, "device/serial", info->serial, sizeof(info->serial) ) &&
++        !read_sys_string( disk, "serial", info->serial, sizeof(info->serial) ))
++        info->serial[0] = 0;
+     info->rotational = read_sys_ulonglong( disk, "queue/rotational" ) != 0;
+     info->removable = read_sys_ulonglong( disk, "removable" ) != 0;
+     if (!read_sys_string( disk, "device/vendor", info->vendor, sizeof(info->vendor) )) info->vendor[0] = 0;
+     if (!read_sys_string( disk, "device/model", info->model, sizeof(info->model) ) &&
+         !read_sys_string( disk, "device/name", info->model, sizeof(info->model) ))
+         info->model[0] = 0;
++    /* a virtio disk's "vendor" is its PCI vendor id: it is a VirtIO disk */
++    if (!strncmp( info->vendor, "0x", 2 ))
++    {
++        info->vendor[0] = 0;
++        if (!info->model[0]) strcpy( info->model, "VirtIO Disk" );
++    }
+     if (!read_sys_string( disk, "device/rev", info->revision, sizeof(info->revision) ) &&
+         !read_sys_string( disk, "device/firmware_rev", info->revision, sizeof(info->revision) ))
+         info->revision[0] = 0;
+@@ -740,17 +754,322 @@
+         if ((f = fopen( sys, "r" )))
+         {
+             while (fgets( buf, sizeof(buf), f ))
++            {
+                 if (!strncmp( buf, "E:ID_PART_TABLE_TYPE=gpt", 24 )) info->gpt = TRUE;
++                else if (!strncmp( buf, "E:ID_SERIAL_SHORT=", 18 ) && !info->serial[0])
++                {
++                    snprintf( info->serial, sizeof(info->serial), "%s", buf + 18 );
++                    info->serial[strcspn( info->serial, "\n" )] = 0;
++                }
++            }
+             fclose( f );
+         }
+     }
+     return STATUS_SUCCESS;
+ }
++
++/* Stained Glass OS: the disks Windows would number PhysicalDrive0, 1, ...
++ *
++ * Whole disks only (SATA/SAS/USB-less SCSI sd*, NVMe namespaces, virtio and
++ * Xen disks, eMMC), in the order the machine's buses list them (the sysfs
++ * path, PCI address first), as Windows numbers disks in enumeration order.
++ * Removable and USB disks are left to UDisks2, which gives them a
++ * PhysicalDrive of their own as they come and go (dbus.c). */
++static BOOL is_raw_disk_name( const char *name )
++{
++    const char *p = name;
++    size_t len;
++
++    if (!strncmp( name, "sd", 2 ) || !strncmp( name, "vd", 2 ) || !strncmp( name, "hd", 2 )) p = name + 2;
++    else if (!strncmp( name, "xvd", 3 )) p = name + 3;
++    else if (!strncmp( name, "nvme", 4 ))
++    {
++        p = name + 4;
++        if (!*p) return FALSE;
++        while (*p >= '0' && *p <= '9') p++;
++        if (*p++ != 'n' || !*p) return FALSE;
++        while (*p >= '0' && *p <= '9') p++;
++        return !*p;
++    }
++    else if (!strncmp( name, "mmcblk", 6 ))
++    {
++        p = name + 6;
++        if (!*p) return FALSE;
++        while (*p >= '0' && *p <= '9') p++;
++        return !*p;
++    }
++    else return FALSE;
++    len = strlen( p );
++    if (!len || len > 3) return FALSE;
++    while (*p >= 'a' && *p <= 'z') p++;
++    return !*p;
++}
++
++struct raw_disk_entry
++{
++    char name[32];
++    char path[PATH_MAX];
++};
++
++static int compare_raw_disks( const void *a, const void *b )
++{
++    const struct raw_disk_entry *da = a, *db = b;
++    return strcmp( da->path, db->path );
++}
++
++static NTSTATUS enum_raw_disks( void *args )
++{
++    const struct enum_raw_disks_params *params = args;
++    struct raw_disk_entry *disks;
++    char sys[PATH_MAX + 64], devpath[PATH_MAX];
++    unsigned int count = 0, i;
++    struct dirent *de;
++    DIR *dir;
++
++    *params->count = 0;
++    if (!(dir = opendir( "/sys/block" ))) return STATUS_SUCCESS;
++    if (!(disks = calloc( MAX_RAW_DISKS, sizeof(*disks) )))
++    {
++        closedir( dir );
++        return STATUS_NO_MEMORY;
++    }
++    while ((de = readdir( dir )) && count < MAX_RAW_DISKS)
++    {
++        if (strlen( de->d_name ) >= sizeof(disks[0].name) || !is_raw_disk_name( de->d_name )) continue;
++        snprintf( sys, sizeof(sys), "/sys/block/%s", de->d_name );
++        if (!realpath( sys, disks[count].path )) continue;
++        if (read_sys_ulonglong( disks[count].path, "removable" )) continue;
++        if (!read_sys_ulonglong( disks[count].path, "size" )) continue;
++        snprintf( sys, sizeof(sys), "%s/device", disks[count].path );
++        if (realpath( sys, devpath ) && strstr( devpath, "/usb" )) continue;
++        strcpy( disks[count].name, de->d_name );
++        count++;
++    }
++    closedir( dir );
++    qsort( disks, count, sizeof(*disks), compare_raw_disks );
++    for (i = 0; i < count && i < params->max; i++) strcpy( params->names[i], disks[i].name );
++    *params->count = i;
++    free( disks );
++    return STATUS_SUCCESS;
++}
++
++/* What the disk itself must answer -- its raw sectors, ATA and NVMe commands
++ * -- the Windows system's account cannot do alone: reading the disk node
++ * takes the disk group, ATA PASS-THROUGH takes CAP_SYS_RAWIO, an NVMe log
++ * page CAP_SYS_ADMIN. sg-diskio (sg-session) does just these, read-only and
++ * from a fixed list; it is root:sgsystem 0750, so only the SYSTEM account
++ * (which elevated programs run as) can run it, and the disk's security
++ * descriptor (device.c) decides which Windows callers get this far. */
++static const char *diskio_path(void)
++{
++    const char *path = getenv( "WINE_SG_DISKIO" );
++    return path && path[0] == '/' ? path : "/usr/libexec/stained-glass/sg-diskio";
++}
++
++static int spawn_diskio( char **argv, int out_fd, pid_t *pid )
++{
++    posix_spawn_file_actions_t actions;
++    extern char **environ;
++    int ret;
++
++    posix_spawn_file_actions_init( &actions );
++    posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDONLY, 0 );
++    posix_spawn_file_actions_adddup2( &actions, out_fd, 1 );
++    ret = posix_spawn( pid, argv[0], &actions, NULL, argv, environ );
++    posix_spawn_file_actions_destroy( &actions );
++    return ret;
++}
++
++static int wait_diskio( pid_t pid )
++{
++    int status;
++    while (waitpid( pid, &status, 0 ) == -1) if (errno != EINTR) return -1;
++    return WIFEXITED( status ) ? WEXITSTATUS( status ) : -1;
++}
++
++static NTSTATUS raw_disk_open( void *args )
++{
++    const struct raw_disk_open_params *params = args;
++    char path[64], dummy;
++    union { struct cmsghdr hdr; char buf[CMSG_SPACE(sizeof(int))]; } ctl;
++    char *argv[4];
++    struct msghdr msg;
++    struct cmsghdr *cmsg;
++    struct iovec iov;
++    int sv[2], fd = -1;
++    pid_t pid;
++
++    *params->fd = -1;
++    if (!is_raw_disk_name( params->name )) return STATUS_INVALID_PARAMETER;
++
++    /* an account that may read the disk itself (root, the disk group) needs no help */
++    snprintf( path, sizeof(path), "/dev/%s", params->name );
++    if ((fd = open( path, O_RDONLY | O_CLOEXEC )) != -1)
++    {
++        *params->fd = fd;
++        return STATUS_SUCCESS;
++    }
++
++    if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv ) == -1) return errno_to_status( errno );
++    argv[0] = (char *)diskio_path();
++    argv[1] = (char *)"open";
++    argv[2] = (char *)params->name;
++    argv[3] = NULL;
++    if (spawn_diskio( argv, sv[1], &pid ))
++    {
++        close( sv[0] );
++        close( sv[1] );
++        return STATUS_ACCESS_DENIED;
++    }
++    close( sv[1] );
++
++    memset( &msg, 0, sizeof(msg) );
++    iov.iov_base = &dummy;
++    iov.iov_len = 1;
++    msg.msg_iov = &iov;
++    msg.msg_iovlen = 1;
++    msg.msg_control = ctl.buf;
++    msg.msg_controllen = sizeof(ctl.buf);
++    if (recvmsg( sv[0], &msg, MSG_CMSG_CLOEXEC ) == 1)
++    {
++        for (cmsg = CMSG_FIRSTHDR( &msg ); cmsg; cmsg = CMSG_NXTHDR( &msg, cmsg ))
++            if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS)
++                memcpy( &fd, CMSG_DATA( cmsg ), sizeof(fd) );
++    }
++    close( sv[0] );
++    if (wait_diskio( pid ) != 0 && fd != -1)
++    {
++        close( fd );
++        fd = -1;
++    }
++    if (fd == -1) return STATUS_ACCESS_DENIED;
++    *params->fd = fd;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS raw_disk_read( void *args )
++{
++    const struct raw_disk_read_params *params = args;
++    ULONG done = 0;
++    ssize_t ret;
++
++    while (done < params->size)
++    {
++        ret = pread( params->fd, (char *)params->buffer + done, params->size - done, params->offset + done );
++        if (ret == -1)
++        {
++            if (errno == EINTR) continue;
++            if (!done) return errno_to_status( errno );
++            break;
++        }
++        if (!ret) break;
++        done += ret;
++    }
++    *params->read = done;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS raw_disk_command( void *args )
++{
++    const struct raw_disk_command_params *params = args;
++    char arg1[32], arg2[32], arg3[32], hdr[8];
++    char *argv[7];
++    int fds[2], status;
++    size_t want, got = 0, hdr_size = 0;
++    ssize_t ret;
++    pid_t pid;
++
++    *params->returned = 0;
++    if (!is_raw_disk_name( params->name ) || params->size > 65536) return STATUS_INVALID_PARAMETER;
++    argv[0] = (char *)diskio_path();
++    argv[2] = (char *)params->name;
++    switch (params->kind)
++    {
++    case RAW_DISK_ATA:
++        argv[1] = (char *)"ata";
++        snprintf( arg1, sizeof(arg1), "%02x%02x%02x%02x%02x%02x%02x", params->regs[0], params->regs[1],
++                  params->regs[2], params->regs[3], params->regs[4], params->regs[5], params->regs[6] );
++        snprintf( arg2, sizeof(arg2), "%u", (unsigned int)params->size );
++        argv[3] = arg1;
++        argv[4] = arg2;
++        argv[5] = NULL;
++        hdr_size = 8;
++        break;
++    case RAW_DISK_NVME_IDENTIFY:
++        argv[1] = (char *)"nvme-identify";
++        snprintf( arg1, sizeof(arg1), "%u", (unsigned int)params->arg1 );
++        snprintf( arg2, sizeof(arg2), "%u", (unsigned int)params->arg2 );
++        argv[3] = arg1;
++        argv[4] = arg2;
++        argv[5] = NULL;
++        break;
++    case RAW_DISK_NVME_LOG:
++        argv[1] = (char *)"nvme-log";
++        snprintf( arg1, sizeof(arg1), "%u", (unsigned int)params->arg1 );
++        snprintf( arg2, sizeof(arg2), "%u", (unsigned int)params->arg2 );
++        snprintf( arg3, sizeof(arg3), "%u", (unsigned int)params->size );
++        argv[3] = arg1;
++        argv[4] = arg2;
++        argv[5] = arg3;
++        argv[6] = NULL;
++        break;
++    default:
++        return STATUS_INVALID_PARAMETER;
++    }
++
++    if (pipe2( fds, O_CLOEXEC ) == -1) return errno_to_status( errno );
++    if (spawn_diskio( argv, fds[1], &pid ))
++    {
++        close( fds[0] );
++        close( fds[1] );
++        return STATUS_NOT_SUPPORTED;
++    }
++    close( fds[1] );
++    want = hdr_size + params->size;
++    while (got < want)
++    {
++        if (got < hdr_size) ret = read( fds[0], hdr + got, hdr_size - got );
++        else ret = read( fds[0], (char *)params->data + got - hdr_size, want - got );
++        if (ret == -1 && errno == EINTR) continue;
++        if (ret <= 0) break;
++        got += ret;
++    }
++    close( fds[0] );
++    status = wait_diskio( pid );
++    if (status == 2) return STATUS_ACCESS_DENIED;  /* not a command it does */
++    if (status != 0 || got < hdr_size) return STATUS_IO_DEVICE_ERROR;
++    if (hdr_size) memcpy( (void *)params->out_regs, hdr, 8 );
++    *params->returned = got - hdr_size;
++    return STATUS_SUCCESS;
++}
++
+ #else
+ static NTSTATUS get_disk_info( void *args )
+ {
+     return STATUS_NOT_SUPPORTED;
+ }
++
++static NTSTATUS enum_raw_disks( void *args )
++{
++    const struct enum_raw_disks_params *params = args;
++    *params->count = 0;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS raw_disk_open( void *args )
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS raw_disk_read( void *args )
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++static NTSTATUS raw_disk_command( void *args )
++{
++    return STATUS_NOT_SUPPORTED;
++}
+ #endif
+ 
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+@@ -776,6 +1095,10 @@
+     delete_credential,
+     enumerate_credentials,
+     get_disk_info,
++    enum_raw_disks,
++    raw_disk_open,
++    raw_disk_read,
++    raw_disk_command,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+--- a/dlls/mountmgr.sys/unixlib.h
++++ b/dlls/mountmgr.sys/unixlib.h
+@@ -94,6 +94,53 @@
+     char      vendor[32];
+     char      model[64];
+     char      revision[32];
++    char      disk_name[32];      /* the whole disk's kernel name (sda, nvme0n1) */
++    char      serial[64];         /* the disk's serial number */
++};
++
++/* Stained Glass OS: the machine's disks, read raw and asked for their health */
++#define MAX_RAW_DISKS 32
++
++struct enum_raw_disks_params
++{
++    char         (*names)[32];    /* kernel names, in Windows' order */
++    unsigned int  max;
++    unsigned int *count;
++};
++
++struct raw_disk_open_params
++{
++    const char *name;             /* kernel name */
++    int        *fd;               /* the disk, read-only */
++};
++
++struct raw_disk_read_params
++{
++    int         fd;
++    ULONGLONG   offset;
++    void       *buffer;
++    ULONG       size;
++    ULONG      *read;
++};
++
++enum raw_disk_command_kind
++{
++    RAW_DISK_ATA,                 /* an ATA command, through SCSI ATA PASS-THROUGH */
++    RAW_DISK_NVME_IDENTIFY,       /* NVMe Identify (CNS in arg1, NSID in arg2) */
++    RAW_DISK_NVME_LOG,            /* NVMe Get Log Page (LID in arg1, NSID in arg2) */
++};
++
++struct raw_disk_command_params
++{
++    const char *name;             /* kernel name */
++    enum raw_disk_command_kind kind;
++    BYTE        regs[8];          /* ATA: features, count, lba low, lba mid, lba high, device, command */
++    BYTE        out_regs[8];      /* ATA: error, count, lba low, lba mid, lba high, device, status */
++    ULONG       arg1;
++    ULONG       arg2;
++    void       *data;             /* data from the device */
++    ULONG       size;             /* bytes wanted */
++    ULONG      *returned;
+ };
+ 
+ struct get_disk_info_params
+@@ -203,6 +250,10 @@
+     unix_delete_credential,
+     unix_enumerate_credentials,
+     unix_get_disk_info,
++    unix_enum_raw_disks,
++    unix_raw_disk_open,
++    unix_raw_disk_read,
++    unix_raw_disk_command,
+     unix_funcs_count
+ };
+ 
+--- a/include/winioctl.h
++++ b/include/winioctl.h
+@@ -590,6 +590,112 @@
+     PARTITION_INFORMATION PartitionEntry[1];
+ } DRIVE_LAYOUT_INFORMATION, *PDRIVE_LAYOUT_INFORMATION;
+ 
++typedef struct _DRIVE_LAYOUT_INFORMATION_MBR {
++    DWORD               Signature;
++    DWORD               CheckSum;
++} DRIVE_LAYOUT_INFORMATION_MBR, *PDRIVE_LAYOUT_INFORMATION_MBR;
++
++typedef struct _DRIVE_LAYOUT_INFORMATION_GPT {
++    GUID                DiskId;
++    LARGE_INTEGER       StartingUsableOffset;
++    LARGE_INTEGER       UsableLength;
++    DWORD               MaxPartitionCount;
++} DRIVE_LAYOUT_INFORMATION_GPT, *PDRIVE_LAYOUT_INFORMATION_GPT;
++
++typedef struct _DRIVE_LAYOUT_INFORMATION_EX {
++    DWORD               PartitionStyle;
++    DWORD               PartitionCount;
++    union {
++        DRIVE_LAYOUT_INFORMATION_MBR Mbr;
++        DRIVE_LAYOUT_INFORMATION_GPT Gpt;
++    } DUMMYUNIONNAME;
++    PARTITION_INFORMATION_EX PartitionEntry[1];
++} DRIVE_LAYOUT_INFORMATION_EX, *PDRIVE_LAYOUT_INFORMATION_EX;
++
++/* SMART_GET_VERSION, SMART_RCV_DRIVE_DATA, SMART_SEND_DRIVE_COMMAND */
++#include <pshpack1.h>
++typedef struct _GETVERSIONINPARAMS {
++    BYTE                bVersion;
++    BYTE                bRevision;
++    BYTE                bReserved;
++    BYTE                bIDEDeviceMap;
++    DWORD               fCapabilities;
++    DWORD               dwReserved[4];
++} GETVERSIONINPARAMS, *PGETVERSIONINPARAMS, *LPGETVERSIONINPARAMS;
++
++typedef struct _IDEREGS {
++    BYTE                bFeaturesReg;
++    BYTE                bSectorCountReg;
++    BYTE                bSectorNumberReg;
++    BYTE                bCylLowReg;
++    BYTE                bCylHighReg;
++    BYTE                bDriveHeadReg;
++    BYTE                bCommandReg;
++    BYTE                bReserved;
++} IDEREGS, *PIDEREGS, *LPIDEREGS;
++
++typedef struct _SENDCMDINPARAMS {
++    DWORD               cBufferSize;
++    IDEREGS             irDriveRegs;
++    BYTE                bDriveNumber;
++    BYTE                bReserved[3];
++    DWORD               dwReserved[4];
++    BYTE                bBuffer[1];
++} SENDCMDINPARAMS, *PSENDCMDINPARAMS, *LPSENDCMDINPARAMS;
++
++typedef struct _DRIVERSTATUS {
++    BYTE                bDriverError;
++    BYTE                bIDEError;
++    BYTE                bReserved[2];
++    DWORD               dwReserved[2];
++} DRIVERSTATUS, *PDRIVERSTATUS, *LPDRIVERSTATUS;
++
++typedef struct _SENDCMDOUTPARAMS {
++    DWORD               cBufferSize;
++    DRIVERSTATUS        DriverStatus;
++    BYTE                bBuffer[1];
++} SENDCMDOUTPARAMS, *PSENDCMDOUTPARAMS, *LPSENDCMDOUTPARAMS;
++#include <poppack.h>
++
++#define CAP_ATA_ID_CMD          1
++#define CAP_ATAPI_ID_CMD        2
++#define CAP_SMART_CMD           4
++
++#define ATAPI_ID_CMD            0xA1
++#define ID_CMD                  0xEC
++#define SMART_CMD               0xB0
++#define SMART_CYL_LOW           0x4F
++#define SMART_CYL_HI            0xC2
++
++#define READ_ATTRIBUTES         0xD0
++#define READ_THRESHOLDS         0xD1
++#define ENABLE_DISABLE_AUTOSAVE 0xD2
++#define SAVE_ATTRIBUTE_VALUES   0xD3
++#define EXECUTE_OFFLINE_DIAGS   0xD4
++#define SMART_READ_LOG          0xD5
++#define SMART_WRITE_LOG         0xD6
++#define ENABLE_SMART            0xD8
++#define DISABLE_SMART           0xD9
++#define RETURN_SMART_STATUS     0xDA
++#define ENABLE_DISABLE_AUTO_OFFLINE 0xDB
++
++#define SMART_NO_ERROR          0
++#define SMART_IDE_ERROR         1
++#define SMART_INVALID_FLAG      2
++#define SMART_INVALID_COMMAND   3
++#define SMART_INVALID_BUFFER    4
++#define SMART_INVALID_DRIVE     5
++#define SMART_INVALID_IOCTL     6
++#define SMART_ERROR_NO_MEM      7
++#define SMART_INVALID_REGISTER  8
++#define SMART_NOT_SUPPORTED     9
++#define SMART_NO_IDE_DEVICE     10
++
++#define IDENTIFY_BUFFER_SIZE    512
++#define READ_ATTRIBUTE_BUFFER_SIZE 512
++#define READ_THRESHOLD_BUFFER_SIZE 512
++#define SMART_LOG_SECTOR_SIZE   512
++
+ typedef struct _VERIFY_INFORMATION {
+     LARGE_INTEGER       StartingOffset;
+     DWORD               Length;
+--- a/include/ntddscsi.h
++++ b/include/ntddscsi.h
+@@ -77,6 +77,28 @@
+     UCHAR        Cdb[16];
+ } SCSI_PASS_THROUGH_DIRECT, *PSCSI_PASS_THROUGH_DIRECT;
+ 
++typedef struct _ATA_PASS_THROUGH_EX {
++    USHORT       Length;
++    USHORT       AtaFlags;
++    UCHAR        PathId;
++    UCHAR        TargetId;
++    UCHAR        Lun;
++    UCHAR        ReservedAsUchar;
++    ULONG        DataTransferLength;
++    ULONG        TimeOutValue;
++    ULONG        ReservedAsUlong;
++    ULONG_PTR    DataBufferOffset;
++    UCHAR        PreviousTaskFile[8];
++    UCHAR        CurrentTaskFile[8];
++} ATA_PASS_THROUGH_EX, *PATA_PASS_THROUGH_EX;
++
++#define ATA_FLAGS_DRDY_REQUIRED     0x01
++#define ATA_FLAGS_DATA_IN           0x02
++#define ATA_FLAGS_DATA_OUT          0x04
++#define ATA_FLAGS_48BIT_COMMAND     0x08
++#define ATA_FLAGS_USE_DMA           0x10
++#define ATA_FLAGS_NO_MULTIPLE       0x20
++
+ typedef struct _SCSI_ADDRESS {
+     ULONG        Length;
+     UCHAR        PortNumber;
+--- a/include/ntddstor.h
++++ b/include/ntddstor.h
+@@ -291,6 +291,18 @@
+     BusTypeFibre,
+     BusTypeUsb,
+     BusTypeRAID,
++    BusTypeiScsi,
++    BusTypeSas,
++    BusTypeSata,
++    BusTypeSd,
++    BusTypeMmc,
++    BusTypeVirtual,
++    BusTypeFileBackedVirtual,
++    BusTypeSpaces,
++    BusTypeNvme,
++    BusTypeSCM,
++    BusTypeUfs,
++    BusTypeMax,
+     BusTypeMaxReserved = 0x7F
+ } STORAGE_BUS_TYPE, *PSTORAGE_BUS_TYPE;
+ 
+@@ -325,6 +337,54 @@
+     USHORT                      BusMinorVersion;
+ } STORAGE_ADAPTER_DESCRIPTOR, *PSTORAGE_ADAPTER_DESCRIPTOR;
+ 
++typedef enum _STORAGE_PROTOCOL_TYPE {
++    ProtocolTypeUnknown = 0,
++    ProtocolTypeScsi,
++    ProtocolTypeAta,
++    ProtocolTypeNvme,
++    ProtocolTypeSd,
++    ProtocolTypeUfs,
++    ProtocolTypeProprietary = 0x7E,
++    ProtocolTypeMaxReserved = 0x7F
++} STORAGE_PROTOCOL_TYPE, *PSTORAGE_PROTOCOL_TYPE;
++
++typedef enum _STORAGE_PROTOCOL_NVME_DATA_TYPE {
++    NVMeDataTypeUnknown = 0,
++    NVMeDataTypeIdentify,
++    NVMeDataTypeLogPage,
++    NVMeDataTypeFeature,
++} STORAGE_PROTOCOL_NVME_DATA_TYPE, *PSTORAGE_PROTOCOL_NVME_DATA_TYPE;
++
++typedef enum _STORAGE_PROTOCOL_ATA_DATA_TYPE {
++    AtaDataTypeUnknown = 0,
++    AtaDataTypeIdentify,
++    AtaDataTypeLogPage,
++} STORAGE_PROTOCOL_ATA_DATA_TYPE, *PSTORAGE_PROTOCOL_ATA_DATA_TYPE;
++
++typedef struct _STORAGE_PROTOCOL_SPECIFIC_DATA {
++    STORAGE_PROTOCOL_TYPE ProtocolType;
++    ULONG                 DataType;
++    ULONG                 ProtocolDataRequestValue;
++    ULONG                 ProtocolDataRequestSubValue;
++    ULONG                 ProtocolDataOffset;
++    ULONG                 ProtocolDataLength;
++    ULONG                 FixedProtocolReturnData;
++    ULONG                 ProtocolDataRequestSubValue2;
++    ULONG                 ProtocolDataRequestSubValue3;
++    ULONG                 ProtocolDataRequestSubValue4;
++} STORAGE_PROTOCOL_SPECIFIC_DATA, *PSTORAGE_PROTOCOL_SPECIFIC_DATA;
++
++typedef struct _STORAGE_PROTOCOL_DATA_DESCRIPTOR {
++    ULONG                          Version;
++    ULONG                          Size;
++    STORAGE_PROTOCOL_SPECIFIC_DATA ProtocolSpecificData;
++} STORAGE_PROTOCOL_DATA_DESCRIPTOR, *PSTORAGE_PROTOCOL_DATA_DESCRIPTOR;
++
++typedef struct _STORAGE_PREDICT_FAILURE {
++    ULONG                       PredictFailure;
++    UCHAR                       VendorSpecific[512];
++} STORAGE_PREDICT_FAILURE, *PSTORAGE_PREDICT_FAILURE;
++
+ typedef struct _STORAGE_HOTPLUG_INFO {
+     ULONG                       Size;
+     BOOLEAN                     MediaRemovable;
