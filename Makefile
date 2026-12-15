@@ -1298,6 +1298,12 @@ test-rawwrite:
 test-usbdisk:
 	test/usbdisk-gate.sh
 
+# PowerShell's Get-Disk, Get-Partition, Get-Volume, Get-PhysicalDisk and
+# Get-StorageReliabilityCounter over the storage classes (patch 8437, with
+# sg-session's Storage module): a QA VM gate
+test-storageps:
+	test/storageps-gate.sh
+
 test-perfcount:
 	WINE=$(PREFIX)/bin/wine test/perfcount-gate.sh
 
