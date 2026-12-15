@@ -1,0 +1,493 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] wpcap: elevated programs capture, as Npcap's administrators-only mode
+
+Wireshark captured nothing: "You do not have permission to capture on
+device" -- libpcap's AF_PACKET socket takes CAP_NET_RAW, which no account
+has (ledger i1517). David 2026-12-14: "match Npcap's admin only" -- Npcap
+installed with "Restrict Npcap driver's access to Administrators only" lets
+elevated programs capture and refuses everyone else.
+
+When libpcap is refused, the capture of an elevated program (the SYSTEM
+account, which elevated programs run as) is sg-session's sg-netcap's: it
+holds cap_net_raw, refuses every other account, and streams the interface's
+packets in pcap form over a socket; libpcap reads the stream as a savefile
+(unbuffered, so poll() says when a packet is there: the read timeout and
+non-blocking mode keep their meaning), and the filter, snap length and link
+type are its own on that handle; pcap_stats counts what came. pcap_close
+ends sg-netcap. Anyone else is refused at pcap_activate in Npcap's words,
+"Error opening adapter: Access is denied." Neither wine nor wineserver gets
+a capability. pcap_open_live takes the same way.
+
+Gate: test/netcap-gate.sh (QA VM; mutant SG_MUTANT_NETCAP_EVERYONE, and
+sg-session's SG_MUTANT_NETCAP_ANYONE).
+---
+--- a/dlls/wpcap/unixlib.c
++++ b/dlls/wpcap/unixlib.c
+@@ -42,23 +42,199 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wpcap);
+ 
++
++/* Stained Glass OS (8464, ledger i1517; David 2026-12-14: "match Npcap's admin only"): packet capture
++ * as Npcap's "Restrict Npcap driver's access to Administrators only" mode does it. On Linux capture
++ * takes CAP_NET_RAW, which no account, and neither wine nor wineserver, has; sg-session's sg-netcap
++ * has it and captures only for the SYSTEM account, which elevated programs run as. When libpcap is
++ * refused (no permission), an elevated program's capture is sg-netcap's: it streams the packets in
++ * pcap form over a socket, and libpcap reads them as a savefile (setvbuf unbuffered, so poll() on the
++ * socket says when a packet is there: the read timeout and non-blocking mode keep their meaning).
++ * Anyone else gets Npcap's words for it: "Access is denied". The filter, the snap length, the link
++ * type are libpcap's own on that handle. */
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++#include <pthread.h>
++#include <pwd.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdio.h>
++#include <string.h>
++#include <unistd.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++
++#define SG_NPCAP_DENIED "Error opening adapter: Access is denied.  (5)"
++
++struct sgcap
++{
++    struct sgcap *next;
++    pcap_t *pcap;       /* the handle the Windows side holds */
++    pcap_t *off;        /* sg-netcap's stream, when the capture is its */
++    FILE *file;
++    pid_t pid;
++    int fd, snaplen, promisc, timeout, nonblock;
++    unsigned int packets;
++    char source[256];
++    char err[PCAP_ERRBUF_SIZE];
++};
++static struct sgcap *sgcaps;
++static pthread_mutex_t sgcap_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static struct sgcap *sgcap_find( UINT64 handle )
++{
++    struct sgcap *c;
++    pthread_mutex_lock( &sgcap_lock );
++    for (c = sgcaps; c; c = c->next) if (c->pcap == (pcap_t *)(ULONG_PTR)handle) break;
++    pthread_mutex_unlock( &sgcap_lock );
++    return c;
++}
++
++static struct sgcap *sgcap_add( pcap_t *pcap, const char *source )
++{
++    struct sgcap *c = calloc( 1, sizeof(*c) );
++    if (!c) return NULL;
++    c->pcap = pcap;
++    c->fd = -1;
++    c->snaplen = 262144;
++    if (source) snprintf( c->source, sizeof(c->source), "%s", source );
++    pthread_mutex_lock( &sgcap_lock );
++    c->next = sgcaps;
++    sgcaps = c;
++    pthread_mutex_unlock( &sgcap_lock );
++    return c;
++}
++
++/* the pcap_t a call acts on: sg-netcap's stream once the capture is its */
++static pcap_t *sgcap_pcap( UINT64 handle )
++{
++    struct sgcap *c = sgcap_find( handle );
++    return c && c->off ? c->off : (pcap_t *)(ULONG_PTR)handle;
++}
++
++static BOOL sgcap_system_account(void)
++{
++    const char *name = getenv( "SG_SYSTEM_USER" );
++    struct passwd *pw = getpwnam( name && name[0] ? name : "sgsystem" );
++#ifdef SG_MUTANT_NETCAP_EVERYONE
++    return TRUE;
++#endif
++    return pw && getuid() == pw->pw_uid;
++}
++
++static const char *sgcap_helper(void)
++{
++    const char *path = getenv( "WINE_SG_NETCAP" );
++    return path && path[0] == '/' ? path : "/usr/libexec/stained-glass/sg-netcap";
++}
++
++/* start sg-netcap on the capture's interface; its pcap stream becomes c->off */
++static int sgcap_start( struct sgcap *c, char *errbuf )
++{
++    posix_spawn_file_actions_t actions;
++    extern char **environ;
++    char snaplen[16], promisc[4], *argv[6];
++    int sv[2];
++
++    snprintf( snaplen, sizeof(snaplen), "%d", c->snaplen > 0 && c->snaplen <= 262144 ? c->snaplen : 262144 );
++    snprintf( promisc, sizeof(promisc), "%d", c->promisc ? 1 : 0 );
++    argv[0] = (char *)sgcap_helper(); argv[1] = (char *)"capture"; argv[2] = c->source;
++    argv[3] = snaplen; argv[4] = promisc; argv[5] = NULL;
++    if (socketpair( AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv ) == -1) goto failed;
++    posix_spawn_file_actions_init( &actions );
++    posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDONLY, 0 );
++    posix_spawn_file_actions_adddup2( &actions, sv[1], 1 );
++    /* nothing else of this process: not its standard error (a capture child's sync pipe, as
++     * Wireshark's dumpcap has it), not Wine's own descriptors (a pipe's end held open by sg-netcap
++     * is a pipe that never closes) */
++    posix_spawn_file_actions_addopen( &actions, 2, "/dev/null", O_WRONLY, 0 );
++    posix_spawn_file_actions_addclosefrom_np( &actions, 3 );
++    if (posix_spawn( &c->pid, argv[0], &actions, NULL, argv, environ ))
++    {
++        posix_spawn_file_actions_destroy( &actions );
++        close( sv[0] ); close( sv[1] );
++        goto failed;
++    }
++    posix_spawn_file_actions_destroy( &actions );
++    close( sv[1] );
++    c->fd = sv[0];
++    if (!(c->file = fdopen( c->fd, "rb" ))) { close( c->fd ); c->fd = -1; goto reap; }
++    setvbuf( c->file, NULL, _IONBF, 0 );
++    if (!(c->off = pcap_fopen_offline( c->file, errbuf )))
++    {
++        fclose( c->file );
++        c->file = NULL; c->fd = -1;
++        goto reap;
++    }
++    TRACE( "capturing on %s through sg-netcap (pid %d)\n", c->source, c->pid );
++    return 0;
++
++reap:
++    kill( c->pid, SIGTERM );
++    while (waitpid( c->pid, NULL, 0 ) == -1 && errno == EINTR) ;
++    c->pid = 0;
++failed:
++    if (errbuf) snprintf( errbuf, PCAP_ERRBUF_SIZE, "Error opening adapter: the capture could not start." );
++    return -1;
++}
++
++static void sgcap_free( struct sgcap *c )
++{
++    struct sgcap **p;
++    pthread_mutex_lock( &sgcap_lock );
++    for (p = &sgcaps; *p; p = &(*p)->next) if (*p == c) { *p = c->next; break; }
++    pthread_mutex_unlock( &sgcap_lock );
++    if (c->off) pcap_close( c->off );   /* closes the stream: sg-netcap sees its reader gone */
++    if (c->pid > 0)
++    {
++        kill( c->pid, SIGTERM );
++        while (waitpid( c->pid, NULL, 0 ) == -1 && errno == EINTR) ;
++    }
++    free( c );
++}
++
++/* refused by libpcap: the SYSTEM account's capture is sg-netcap's; anyone else is denied, as Npcap */
++static int sgcap_refused( struct sgcap *c, char *errbuf )
++{
++    if (!sgcap_system_account())
++    {
++        snprintf( c->err, sizeof(c->err), "%s", SG_NPCAP_DENIED );
++        if (errbuf) snprintf( errbuf, PCAP_ERRBUF_SIZE, "%s", SG_NPCAP_DENIED );
++        return PCAP_ERROR_PERM_DENIED;
++    }
++    if (sgcap_start( c, errbuf ? errbuf : c->err )) return PCAP_ERROR;
++    c->err[0] = 0;
++    return 0;
++}
++
+ static NTSTATUS wrap_activate( void *args )
+ {
+     const struct activate_params *params = args;
+-    return pcap_activate( (pcap_t *)(ULONG_PTR)params->handle );
++    struct sgcap *c = sgcap_find( params->handle );
++    int ret = pcap_activate( (pcap_t *)(ULONG_PTR)params->handle );
++
++    if (c && (ret == PCAP_ERROR_PERM_DENIED || ret == PCAP_ERROR))
++    {
++        /* PCAP_ERROR with EPERM in its message: libpcap's socket() was refused */
++        const char *err = pcap_geterr( (pcap_t *)(ULONG_PTR)params->handle );
++        if (ret == PCAP_ERROR_PERM_DENIED || (err && strstr( err, "Operation not permitted" )))
++            return sgcap_refused( c, NULL );
++    }
++    return ret;
+ }
+ 
+ static NTSTATUS wrap_breakloop( void *args )
+ {
+     const struct breakloop_params *params = args;
+-    pcap_breakloop( (pcap_t *)(ULONG_PTR)params->handle );
++    pcap_breakloop( sgcap_pcap( params->handle ) );
+     return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS wrap_bufsize( void *args )
+ {
+     const struct bufsize_params *params = args;
+-    return pcap_bufsize( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_bufsize( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_can_set_rfmon( void *args )
+@@ -70,6 +246,8 @@
+ static NTSTATUS wrap_close( void *args )
+ {
+     const struct close_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c) sgcap_free( c );
+     pcap_close( (pcap_t *)(ULONG_PTR)params->handle );
+     return STATUS_SUCCESS;
+ }
+@@ -80,7 +258,7 @@
+     struct bpf_program program;
+     int ret;
+ 
+-    if (!(ret = pcap_compile( (pcap_t *)(ULONG_PTR)params->handle, &program, params->str, params->optimize,
++    if (!(ret = pcap_compile( sgcap_pcap( params->handle ), &program, params->str, params->optimize,
+                               params->mask )))
+     {
+         if (*params->program_len < program.bf_len) ret = STATUS_BUFFER_TOO_SMALL;
+@@ -95,13 +273,14 @@
+ {
+     struct create_params *params = args;
+     if (!(*params->handle = (ULONG_PTR)pcap_create( params->source, params->errbuf ))) return STATUS_NO_MEMORY;
++    sgcap_add( (pcap_t *)(ULONG_PTR)*params->handle, params->source );
+     return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS wrap_datalink( void *args )
+ {
+     struct datalink_params *params = args;
+-    return pcap_datalink( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_datalink( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_datalink_name_to_val( void *args )
+@@ -177,7 +356,7 @@
+ static NTSTATUS wrap_dump_open( void *args )
+ {
+     const struct dump_open_params *params = args;
+-    *params->ret_handle = (ULONG_PTR)pcap_dump_open( (pcap_t *)(ULONG_PTR)params->handle, params->name );
++    *params->ret_handle = (ULONG_PTR)pcap_dump_open( sgcap_pcap( params->handle ), params->name );
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -224,13 +403,14 @@
+ static NTSTATUS wrap_get_tstamp_precision( void *args )
+ {
+     const struct get_tstamp_precision_params *params = args;
+-    return pcap_get_tstamp_precision( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_get_tstamp_precision( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_geterr( void *args )
+ {
+     const struct geterr_params *params = args;
+-    char *errbuf = pcap_geterr( (pcap_t *)(ULONG_PTR)params->handle );
++    struct sgcap *c = sgcap_find( params->handle );
++    char *errbuf = c && c->err[0] ? c->err : pcap_geterr( sgcap_pcap( params->handle ) );
+     assert( strlen(errbuf) < PCAP_ERRBUF_SIZE );
+     strcpy( params->errbuf, errbuf );
+     return STATUS_SUCCESS;
+@@ -239,7 +419,9 @@
+ static NTSTATUS wrap_getnonblock( void *args )
+ {
+     const struct getnonblock_params *params = args;
+-    return pcap_getnonblock( (pcap_t *)(ULONG_PTR)params->handle, params->errbuf );
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c && c->off) return c->nonblock;
++    return pcap_getnonblock( sgcap_pcap( params->handle ), params->errbuf );
+ }
+ 
+ static NTSTATUS wrap_init( void *args )
+@@ -265,7 +447,7 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     int *links = NULL, count;
+ 
+-    if ((count = pcap_list_datalinks( (pcap_t *)(ULONG_PTR)params->handle, &links )) > 0)
++    if ((count = pcap_list_datalinks( sgcap_pcap( params->handle ), &links )) > 0)
+     {
+         if (*params->count < count) status = STATUS_BUFFER_TOO_SMALL;
+         else memcpy( params->links, links, count * sizeof(*links) );
+@@ -281,7 +463,7 @@
+     NTSTATUS status = STATUS_SUCCESS;
+     int *types = NULL, count;
+ 
+-    if ((count = pcap_list_tstamp_types( (pcap_t *)(ULONG_PTR)params->handle, &types )) > 0)
++    if ((count = pcap_list_tstamp_types( sgcap_pcap( params->handle ), &types )) > 0)
+     {
+         if (*params->count < count) status = STATUS_BUFFER_TOO_SMALL;
+         else memcpy( params->types, types, count * sizeof(*types) );
+@@ -300,24 +482,33 @@
+ static NTSTATUS wrap_major_version( void *args )
+ {
+     const struct major_version_params *params = args;
+-    return pcap_major_version( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_major_version( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_minor_version( void *args )
+ {
+     const struct minor_version_params *params = args;
+-    return pcap_minor_version( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_minor_version( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_next_ex( void *args )
+ {
+     struct next_ex_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
+     int ret;
+ 
++    if (c && c->off)
++    {
++        /* the read timeout (0: wait for a packet), or none at all when non-blocking */
++        struct pollfd pfd = { c->fd, POLLIN, 0 };
++        int wait = c->nonblock ? 0 : (c->timeout > 0 ? c->timeout : -1);
++        if (!poll( &pfd, 1, wait )) return 0;
++    }
++
+     if (sizeof(void *) == 4)
+     {
+         struct pcap_pkthdr_win32 *hdr32;
+-        if ((ret = pcap_next_ex( (pcap_t *)(ULONG_PTR)params->handle, (struct pcap_pkthdr **)&hdr32, params->data )) == 1)
++        if ((ret = pcap_next_ex( sgcap_pcap( params->handle ), (struct pcap_pkthdr **)&hdr32, params->data )) == 1)
+         {
+             params->hdr->ts.tv_sec  = hdr32->ts.tv_sec;
+             params->hdr->ts.tv_usec = hdr32->ts.tv_usec;
+@@ -328,7 +519,7 @@
+     else
+     {
+         struct pcap_pkthdr *hdr64;
+-        if ((ret = pcap_next_ex( (pcap_t *)(ULONG_PTR)params->handle, &hdr64, params->data )) == 1)
++        if ((ret = pcap_next_ex( sgcap_pcap( params->handle ), &hdr64, params->data )) == 1)
+         {
+             if (hdr64->ts.tv_sec > INT_MAX || hdr64->ts.tv_usec > INT_MAX) WARN( "truncating timeval values(s)\n" );
+             params->hdr->ts.tv_sec  = hdr64->ts.tv_sec;
+@@ -337,21 +528,49 @@
+             params->hdr->len        = hdr64->len;
+         }
+     }
++    if (c && c->off)
++    {
++        if (ret == 1) c->packets++;
++        else if (ret == PCAP_ERROR_BREAK && !feof( c->file )) ret = PCAP_ERROR_BREAK;
++        else if (ret == PCAP_ERROR_BREAK)
++        {
++            snprintf( c->err, sizeof(c->err), "The capture ended (the interface went away)." );
++            ret = PCAP_ERROR;
++        }
++    }
+     return ret;
+ }
+ 
+ static NTSTATUS wrap_open_live( void *args )
+ {
+     const struct open_live_params *params = args;
+-    if (!(*params->handle = (ULONG_PTR)pcap_open_live( params->source, params->snaplen, params->promisc,
+-                                                       params->timeout, params->errbuf ))) return STATUS_NO_MEMORY;
++    struct sgcap *c;
++    pcap_t *pcap;
++
++    if ((*params->handle = (ULONG_PTR)pcap_open_live( params->source, params->snaplen, params->promisc,
++                                                      params->timeout, params->errbuf ))) return STATUS_SUCCESS;
++    /* refused: the handle is a stand-in the stream answers for (as pcap_create's) */
++    if (!strstr( params->errbuf, "Operation not permitted" ) && !strstr( params->errbuf, "permission" ))
++        return STATUS_NO_MEMORY;
++    if (!(pcap = pcap_open_dead( DLT_EN10MB, params->snaplen > 0 ? params->snaplen : 262144 ))) return STATUS_NO_MEMORY;
++    if (!(c = sgcap_add( pcap, params->source ))) { pcap_close( pcap ); return STATUS_NO_MEMORY; }
++    c->snaplen = params->snaplen;
++    c->promisc = params->promisc;
++    c->timeout = params->timeout;
++    if (sgcap_refused( c, params->errbuf ))
++    {
++        sgcap_free( c );
++        pcap_close( pcap );
++        return STATUS_NO_MEMORY;
++    }
++    *params->handle = (ULONG_PTR)pcap;
+     return STATUS_SUCCESS;
+ }
+ 
+ static NTSTATUS wrap_sendpacket( void *args )
+ {
+     const struct sendpacket_params *params = args;
+-    return pcap_sendpacket( (pcap_t *)(ULONG_PTR)params->handle, params->buf, params->size );
++    return pcap_sendpacket( sgcap_pcap( params->handle ), params->buf, params->size );
+ }
+ 
+ static NTSTATUS wrap_set_buffer_size( void *args )
+@@ -363,12 +582,14 @@
+ static NTSTATUS wrap_set_datalink( void *args )
+ {
+     const struct set_datalink_params *params = args;
+-    return pcap_set_datalink( (pcap_t *)(ULONG_PTR)params->handle, params->link );
++    return pcap_set_datalink( sgcap_pcap( params->handle ), params->link );
+ }
+ 
+ static NTSTATUS wrap_set_promisc( void *args )
+ {
+     const struct set_promisc_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c) c->promisc = params->enable;
+     return pcap_set_promisc( (pcap_t *)(ULONG_PTR)params->handle, params->enable );
+ }
+ 
+@@ -381,12 +602,16 @@
+ static NTSTATUS wrap_set_snaplen( void *args )
+ {
+     const struct set_snaplen_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c) c->snaplen = params->len;
+     return pcap_set_snaplen( (pcap_t *)(ULONG_PTR)params->handle, params->len );
+ }
+ 
+ static NTSTATUS wrap_set_timeout( void *args )
+ {
+     const struct set_timeout_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c) c->timeout = params->timeout;
+     return pcap_set_timeout( (pcap_t *)(ULONG_PTR)params->handle, params->timeout );
+ }
+ 
+@@ -406,28 +631,39 @@
+ {
+     const struct setfilter_params *params = args;
+     struct bpf_program program = { params->program_len, params->program_insns };
+-    return pcap_setfilter( (pcap_t *)(ULONG_PTR)params->handle, &program );
++    return pcap_setfilter( sgcap_pcap( params->handle ), &program );
+ }
+ 
+ static NTSTATUS wrap_setnonblock( void *args )
+ {
+     const struct setnonblock_params *params = args;
+-    return pcap_setnonblock( (pcap_t *)(ULONG_PTR)params->handle, params->nonblock, params->errbuf );
++    struct sgcap *c = sgcap_find( params->handle );
++    if (c && c->off) { c->nonblock = !!params->nonblock; return 0; }
++    return pcap_setnonblock( sgcap_pcap( params->handle ), params->nonblock, params->errbuf );
+ }
+ 
+ static NTSTATUS wrap_snapshot( void *args )
+ {
+     const struct snapshot_params *params = args;
+-    return pcap_snapshot( (pcap_t *)(ULONG_PTR)params->handle );
++    return pcap_snapshot( sgcap_pcap( params->handle ) );
+ }
+ 
+ static NTSTATUS wrap_stats( void *args )
+ {
+     struct stats_params *params = args;
++    struct sgcap *c = sgcap_find( params->handle );
+     struct pcap_stat stat;
+     int ret;
+ 
+-    if (!(ret = pcap_stats( (pcap_t *)(ULONG_PTR)params->handle, &stat )))
++    if (c && c->off)
++    {
++        /* sg-netcap's capture: what was received; nothing dropped is known */
++        memset( &params->stat, 0, sizeof(params->stat) );
++        params->stat.ps_recv = c->packets;
++        return 0;
++    }
++
++    if (!(ret = pcap_stats( sgcap_pcap( params->handle ), &stat )))
+     {
+         params->stat.ps_recv    = stat.ps_recv;
+         params->stat.ps_drop    = stat.ps_drop;
