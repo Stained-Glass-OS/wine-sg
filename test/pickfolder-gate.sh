@@ -7,7 +7,10 @@
 # presses the dialog's OK button with the name box empty, then with a subfolder's name typed
 # (unchanged), on an Xvfb of its own.
 #   WINE=/opt/wine-sg/bin/wine test/pickfolder-gate.sh
-# Mutant: -DSG_MUTANT_PICKFOLDER_EMPTY_NAME (dlls/comdlg32/itemdlg.c).
+# Then (8385) the picker shows "Folder:", "Select Folder" and no file types, as on Windows, even
+# with an "All Files" type set (Electron's pickers: KopiaUI); the program's own labels win.
+# Mutants: -DSG_MUTANT_PICKFOLDER_EMPTY_NAME, -DSG_MUTANT_PICKFOLDERS_LABELS,
+# -DSG_MUTANT_PICKFOLDERS_TYPES (dlls/comdlg32/itemdlg.c).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINE="$(cd "$(dirname "$WINE")" && pwd)/$(basename "$WINE")"
@@ -31,11 +34,16 @@ cp "$T/probe.exe" "$WINEPREFIX/drive_c/"
 out=$(cd "$WINEPREFIX/drive_c" && timeout -s KILL 60 "$WINE" 'C:\probe.exe' 2>/dev/null | tr -d '\r')
 printf '%s\n' "$out" | sed 's/^/      /'
 check() {
-    if printf '%s\n' "$out" | grep -Eq "^$1=1$"; then pass "$2"
+    if printf '%s\n' "$out" | grep -Eq "^$1=1( |$)"; then pass "$2"
     else fail "$2 ($(printf '%s\n' "$out" | grep -o "^$1=[^ ]*" | head -1 || echo none))"; fi
 }
 check emptyname "OK with no name typed picks the folder shown (C:\\pick)"
 check typedname "OK with a subfolder's name typed picks that subfolder"
+check okbutton  "a folder picker's button says Select Folder (8385)"
+check namelabel "its name box is labelled Folder: (was File name:)"
+check notypes   "it shows no file types though the program set All Files (Electron: KopiaUI)"
+check picked    "and it still picks the folder shown"
+check customlabels "the program's own button and name labels win"
 check done      "the probe ran to the end"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC
