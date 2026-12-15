@@ -8,7 +8,8 @@
  *    with the layer's opacity, only inside its content bounds and its
  *    geometric mask, through an opacity brush; after the pop, drawing goes
  *    to the target again; nested layers; the ID2D1RenderTarget PushLayer and
- *    the ID2D1DeviceContext one;
+ *    the ID2D1DeviceContext one; a DC render target that ignores alpha keeps
+ *    what it had where nothing was drawn in a masked layer (8383);
  *  - SetPrimitiveBlend: COPY replaces (alpha included), ADD adds, MIN keeps
  *    the smaller;
  *  - DrawImage's composite modes: DESTINATION_OVER puts the image behind
@@ -323,6 +324,61 @@ int main(void)
         p = pixel(12, 12);
         report("composite_reset", close_to(p, 0xff0000ff), p);
         ID2D1Bitmap_Release(bitmap);
+    }
+
+    /* a DC render target that ignores alpha, as wxWidgets' Direct2D context
+     * makes for a window or a bitmap without alpha, clipping through a layer
+     * with a geometric mask: where nothing was drawn in the layer the target
+     * keeps what it had (the layer was cleared opaque black: CodeLite's
+     * labels and status bar were black boxes) */
+    {
+        BITMAPINFO bmi = {{ sizeof(BITMAPINFOHEADER), SIZE, -SIZE, 1, 32, BI_RGB }};
+        D2D1_RENDER_TARGET_PROPERTIES props = { D2D1_RENDER_TARGET_TYPE_DEFAULT,
+                { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE }, 0.0f, 0.0f,
+                D2D1_RENDER_TARGET_USAGE_NONE, D2D1_FEATURE_LEVEL_DEFAULT };
+        static const D2D1_COLOR_F grey = { 0.5f, 0.5f, 0.5f, 1 };
+        ID2D1DCRenderTarget *dcrt = NULL;
+        ID2D1RenderTarget *t;
+        ID2D1RectangleGeometry *mask;
+        ID2D1SolidColorBrush *b;
+        ID2D1Layer *l2 = NULL;
+        D2D1_RECT_F all = rect(0, 0, SIZE, SIZE), mask_rect = rect(8, 8, 56, 56), red_rect = rect(8, 8, 24, 24);
+        RECT rc = { 0, 0, SIZE, SIZE };
+        DWORD *bits;
+        HDC hdc = CreateCompatibleDC(NULL);
+        HBITMAP hbm = CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
+
+        SelectObject(hdc, hbm);
+        if (FAILED(hr = ID2D1Factory_CreateDCRenderTarget((ID2D1Factory *)factory, &props, &dcrt))
+                || FAILED(hr = ID2D1DCRenderTarget_BindDC(dcrt, hdc, &rc)))
+            printf("layer_no_alpha_kept=0 (dc render target %#lx)\n", hr);
+        else
+        {
+            t = (ID2D1RenderTarget *)dcrt;
+            ID2D1Factory_CreateRectangleGeometry((ID2D1Factory *)factory, &mask_rect, &mask);
+            ID2D1RenderTarget_BeginDraw(t);
+            ID2D1RenderTarget_CreateSolidColorBrush(t, &grey, NULL, &b);
+            ID2D1RenderTarget_FillRectangle(t, &all, (ID2D1Brush *)b);
+            ID2D1SolidColorBrush_Release(b);
+            ID2D1RenderTarget_CreateLayer(t, NULL, &l2);
+            params = layer_params();
+            params.geometricMask = (ID2D1Geometry *)mask;
+            ID2D1RenderTarget_PushLayer(t, &params, l2);
+            ID2D1RenderTarget_CreateSolidColorBrush(t, &red, NULL, &b);
+            ID2D1RenderTarget_FillRectangle(t, &red_rect, (ID2D1Brush *)b);
+            ID2D1SolidColorBrush_Release(b);
+            ID2D1RenderTarget_PopLayer(t);
+            hr = ID2D1RenderTarget_EndDraw(t, NULL, NULL);
+            p = bits[40 * SIZE + 40] | 0xff000000;
+            q = bits[16 * SIZE + 16] | 0xff000000;
+            report("layer_no_alpha_kept", SUCCEEDED(hr) && close_to(p, 0xff808080), p);
+            report("layer_no_alpha_drawn", SUCCEEDED(hr) && close_to(q, 0xffff0000), q);
+            ID2D1Layer_Release(l2);
+            ID2D1RectangleGeometry_Release(mask);
+            ID2D1DCRenderTarget_Release(dcrt);
+        }
+        DeleteDC(hdc);
+        DeleteObject(hbm);
     }
 
     printf("done=1\n");

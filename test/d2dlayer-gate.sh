@@ -10,7 +10,9 @@
 #    drawn straight on the target, unclipped and opaque);
 #  - SetPrimitiveBlend: COPY, ADD, MIN (were drawn source-over);
 #  - DrawImage's composite modes: DESTINATION_OVER, DESTINATION_OUT, XOR
-#    (were drawn source-over), and the next drawing is source-over again.
+#    (were drawn source-over), and the next drawing is source-over again;
+#  - a layer on a DC render target that ignores alpha (wxWidgets' Direct2D
+#    context): it was cleared opaque black (8383).
 #
 #   WINE=/opt/wine-sg/bin/wine test/d2dlayer-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
@@ -38,7 +40,7 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 TMPDIR=/var/tmp "$MINGW" -O2 -o "$T/d2dlayer-probe.exe" "$HERE/d2dlayer-probe.c" \
-    -ld2d1 -lwindowscodecs -lole32 -luuid -ldxguid || { fail "probe did not build"; exit 1; }
+    -ld2d1 -lwindowscodecs -lole32 -luuid -ldxguid -lgdi32 || { fail "probe did not build"; exit 1; }
 
 Xvfb ":$DPY" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 & XP=$!
 mkdir -p "$T/home" "$T/prefix"
@@ -72,6 +74,8 @@ check composite_dest_over_behind "and shows where nothing was"
 check composite_dest_out         "DrawImage DESTINATION_OUT cuts out what the image covers"
 check composite_xor              "DrawImage XOR of two opaque pixels leaves nothing"
 check composite_reset            "after DrawImage, drawing is source-over again"
+check layer_no_alpha_kept        "a DC render target without alpha: a masked layer leaves the target as it was where nothing was drawn (8383: CodeLite's black labels)"
+check layer_no_alpha_drawn       "and shows what was drawn in it"
 check done                       "the probe ran to the end"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC

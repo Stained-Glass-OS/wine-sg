@@ -9,7 +9,8 @@
 # zero margins put it back on the ordinary visual. The same for
 # DwmEnableBlurBehindWindow on and off (8363): GTK 4 turns it on (with an
 # empty blur region) for its client-side shadows, which were an opaque black
-# band around Pinta's window.
+# band around Pinta's window. Zero margins after blur behind leave the window
+# glass and send no WM_WINDOWPOSCHANGED inside the call (8380: WezTerm).
 #
 #   WINE=/opt/wine-sg/bin/wine test/glass-gate.sh
 set -u
@@ -57,7 +58,8 @@ print("left %s right %s" % (px(20, 50)[::-1 if h[7] == 0 else 1].hex(), px(180, 
 }
 winpath=$(printf '%s' "$T" | sed 's|/|\\|g')
 run_case() { # MODE LABEL
-rm -f "$T/next" "$T/done"
+MODE=$1
+rm -f "$T/next" "$T/done" "$T/still"
 timeout -s KILL 180 "$WINE" "$T/glass-probe.exe" "Z:$winpath" $1 >"$T/out" 2>/dev/null </dev/null & PP=$!
 i=0; while ! grep -q '^GLASS' "$T/out" && [ $i -lt 240 ]; do sleep 0.5; i=$((i + 1)); done
 tr -d '\r' <"$T/out" | sed 's/^/      /'
@@ -71,6 +73,18 @@ if [ "${2:-}" = 00000000 ] && [ -n "${3:-}" ]; then
                    *) fail "$L: glass pixels: $got";; esac
 else fail "$L: glass: $*"; fi
 : >"$T/next"
+if [ "$MODE" = blurmargins ]; then
+    i=0; while ! grep -q '^STILL' "$T/out" && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
+    sleep 1
+    set -- $(tr -d '\r' <"$T/out" | grep '^STILL')
+    if [ "${2:-}" = 00000000 ] && [ -n "${3:-}" ]; then
+        got=$(look "0x$3"); echo "      $got"
+        case "$got" in *"depth 32 "*) pass "$L, then zero margins: still glass (blur behind owns it)";; *) fail "$L, zero margins: glass lost: $got";; esac
+        [ "${4:-x}" = 0 ] && pass "$L, zero margins: no WM_WINDOWPOSCHANGED inside the call (WezTerm panicked on it)" \
+                          || fail "$L, zero margins: ${4:-?} WM_WINDOWPOSCHANGED inside the call"
+    else fail "$L, zero margins: $*"; fi
+    : >"$T/still"
+fi
 i=0; while ! grep -q '^OPAQUE' "$T/out" && [ $i -lt 120 ]; do sleep 0.5; i=$((i + 1)); done
 set -- $(tr -d '\r' <"$T/out" | grep '^OPAQUE')
 if [ "${2:-}" = 00000000 ] && [ -n "${3:-}" ]; then
@@ -82,5 +96,6 @@ wait "$PP"
 }
 run_case margins "negative margins (a sheet of glass)"
 run_case blur "blur behind on, an empty region (GTK 4's shadows)"
+run_case blurmargins "blur behind on (WezTerm)"
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

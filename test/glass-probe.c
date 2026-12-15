@@ -7,6 +7,10 @@
  *   glass-probe DIR blur -- the same with DwmEnableBlurBehindWindow on (an empty
  *                       blur region, as GTK 4 asks for its client-side shadows)
  *                       and off (8363)
+ *   glass-probe DIR blurmargins -- blur behind on, then zero margins (WezTerm):
+ *                       prints "STILL <hr> <xid> <n>" -- n is the number of
+ *                       WM_WINDOWPOSCHANGED sent during that call -- waits
+ *                       for DIR\still, then turns blur behind off (8380)
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <windows.h>
 #include <dwmapi.h>
@@ -16,8 +20,11 @@
 #define W 200
 #define H 100
 
+static int poschanged;
+
 static LRESULT CALLBACK wndproc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 {
+    if (msg == WM_WINDOWPOSCHANGED) poschanged++;
     if (msg == WM_PAINT)
     {
         static DWORD bits[W * H];
@@ -76,7 +83,7 @@ int main( int argc, char **argv )
 
     hr = DwmExtendFrameIntoClientArea( NULL, NULL );
     printf( "NULLMARGINS %08lx\n", hr );
-    if (argc > 2 && !strcmp( argv[2], "blur" ))
+    if (argc > 2 && !strncmp( argv[2], "blur", 4 ))
     {
         DWM_BLURBEHIND bb = { DWM_BB_ENABLE | DWM_BB_BLURREGION, TRUE, CreateRectRgn( 0, 0, -1, -1 ), FALSE };
         hr = DwmEnableBlurBehindWindow( hwnd, &bb );
@@ -87,7 +94,20 @@ int main( int argc, char **argv )
     fflush( stdout );
     wait_for( argv[1], "next" );
 
-    if (argc > 2 && !strcmp( argv[2], "blur" ))
+    if (argc > 2 && !strcmp( argv[2], "blurmargins" ))
+    {
+        /* zero margins do not take blur behind's glass away, and say so
+         * without resizing the frame under the caller (WezTerm holds its
+         * window state across the call and panicked on the nested message) */
+        int before = poschanged;
+        hr = DwmExtendFrameIntoClientArea( hwnd, &none );
+        printf( "STILL %08lx %lx %d\n", hr, (ULONG)(ULONG_PTR)GetPropA( hwnd, "__wine_x11_whole_window" ),
+                poschanged - before );
+        fflush( stdout );
+        pump( 1000 );
+        wait_for( argv[1], "still" );
+    }
+    if (argc > 2 && !strncmp( argv[2], "blur", 4 ))
     {
         DWM_BLURBEHIND bb = { DWM_BB_ENABLE, FALSE, NULL, FALSE };
         hr = DwmEnableBlurBehindWindow( hwnd, &bb );
