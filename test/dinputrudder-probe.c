@@ -1,6 +1,7 @@
 /* test/dinputrudder-gate.sh: DirectInput before 8 lists a HID stick with a simulation rudder as
  * DIDEVTYPEJOYSTICK_RUDDER, as Windows does (wine-sg 2875; the 12 enumeration answers from a cache made at
  * version 8, which had lost the rudder: DIDEVTYPEJOYSTICK_UNKNOWN). DirectInput 8 still says a joystick. */
+#define COBJMACROS
 #define DIRECTINPUT_VERSION 0x0800
 #include <windows.h>
 #include <initguid.h>
