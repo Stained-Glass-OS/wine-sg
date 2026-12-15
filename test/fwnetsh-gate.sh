@@ -6,7 +6,7 @@
 # Windows keeps them (0792), and each is now also handed to the firewall
 # through sg-admind at once (its spool: SG_ADMIN_SPOOL here), and the
 # firewall's state is the firewall's (its status: SG_FIREWALL_STATUS here):
-#   - netsh advfirewall firewall add/show/delete rule, in Windows' words
+#   - netsh advfirewall firewall add/show/set/delete rule, in Windows' words
 #   - netsh advfirewall set/show ...profile state, the current profile Public
 #   - netsh firewall add allowedprogram / portopening; INetFwMgr's
 #     AuthorizedApplications.Add and GloballyOpenPorts.Add (a script)
@@ -14,7 +14,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/fwnetsh-gate.sh
 #   (mutants SG_MUTANT_FW_RULES_NOT_PUSHED in dlls/hnetcfg/policy.c,
-#    SG_MUTANT_NETSH_FIREWALL_STUB in programs/netsh/netsh.c)
+#    SG_MUTANT_NETSH_FIREWALL_STUB, SG_MUTANT_NETSH_SET_NOOP in programs/netsh/netsh.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -56,6 +56,16 @@ printf '%s\n' "$out" | grep -qx 'Ok.' && [ "$(requests)" = "firewall / profile /
 clear_requests
 out=$(netsh advfirewall set allprofiles state off)
 [ "$(requests)" = "firewall / profile / all / off" ] && pass "set allprofiles state off" || fail "allprofiles: $out / $(requests)"
+clear_requests
+# set rule (8463, ledger i1480): what follows "new" is put on the rule, and the firewall is told
+out=$(netsh advfirewall firewall set rule name="Gate Server" new enable=no profile=domain,private)
+printf '%s\n' "$out" | grep -q '^Updated 1 rule(s).' && requests | grep -q 'Gate Server / v2.30 / Action=Allow / Active=FALSE / .*Profile=Domain / Profile=Private' \
+    && pass "set rule ... new enable=no profile=domain,private: Updated 1 rule(s), disabled, two networks, the firewall told" \
+    || fail "set rule: $out / $(requests)"
+out=$(netsh advfirewall firewall show rule name="Gate Server")
+printf '%s\n' "$out" | grep -q '^Enabled: *No$' && pass "show rule: it is listed as disabled" || fail "show rule after set: $out"
+out=$(netsh advfirewall firewall set rule name="No Such Rule" new enable=no)
+printf '%s\n' "$out" | grep -q 'No rules match the specified criteria.' && pass "set rule on no rule: no rules match" || fail "set no rule: $out"
 clear_requests
 out=$(netsh advfirewall firewall delete rule name="Gate Server")
 printf '%s\n' "$out" | grep -q '^Deleted 1 rule(s).' && [ "$(requests)" = "firewall / registry-push / Gate Server" ] \
