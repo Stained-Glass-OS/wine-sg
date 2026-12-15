@@ -6,7 +6,7 @@
 #include <string.h>
 
 static const WCHAR *names[3] = { L"SHA3-256", L"SHA3-384", L"SHA3-512" };
-static const ULONG_PTR handles[3] = { 0x3a1, 0x3b1, 0x3c1 }, hmac_handles[3] = { 0x3d1, 0x3e1, 0x3f1 };
+static const ULONG_PTR handles[3] = { 0x3b1, 0x3c1, 0x3d1 }, hmac_handles[3] = { 0x3e1, 0x3f1, 0x401 };   /* the SDK values (0x3a1 is ChaCha20-Poly1305) */
 static const int bits[3] = { 256, 384, 512 };
 
 static void put(const char *key, int n, const UCHAR *buf, ULONG len, NTSTATUS status)
