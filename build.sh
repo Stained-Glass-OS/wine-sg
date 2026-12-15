@@ -68,6 +68,13 @@ prepare_tree() {
         # (tools/series-check.py holds the series to the same rule)
         patch -d "$tmp/wine-$WINE_VERSION" -p1 -s --fuzz=0 -i "$HERE/patches/$p"
     done < "$HERE/patches/series"
+    # generated files are not carried in the series (they are upstream's in the tarball and
+    # every patch would conflict on them): made again from what the series changed --
+    # the server protocol (protocol.def), the syscall tables and spec copies (the .spec
+    # files), configure and include/config.h.in (configure.ac)
+    log "  regenerating the server protocol, syscall tables, configure"
+    (cd "$tmp/wine-$WINE_VERSION" && perl tools/make_requests && perl tools/make_specfiles &&
+     autoconf -f && autoheader -f) >/dev/null
     # our own file and folder icons' SVG sources (theme/icons.py), rendered next
     python3 "$HERE/theme/icons.py" "$tmp/wine-$WINE_VERSION" >/dev/null
     regenerate_theme_images "$tmp/wine-$WINE_VERSION"
