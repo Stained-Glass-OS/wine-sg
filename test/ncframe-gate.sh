@@ -6,7 +6,8 @@
 # title bar was a blank strip). Its paint in the menu bar still shows, and so does its paint over the
 # title bar of a window that turned DWM's frame off (DWMWA_NCRENDERING_POLICY), as on Windows.
 #   WINE=/opt/wine-sg/bin/wine test/ncframe-gate.sh   (SG_XDISPLAY=N to use Xvfb :N)
-# Mutant: SG_MUTANT_WINDOWDC_PAINTS_FRAME (dlls/win32u/dce.c).
+# A window that took its title bar into its client area (WM_NCCALCSIZE) still paints it there.
+# Mutants: SG_MUTANT_WINDOWDC_PAINTS_FRAME (dlls/win32u/dce.c), SG_MUTANT_FRAME_RGN_OVER_CLIENT (defwnd.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -52,5 +53,7 @@ cap=$(val shell caption-red); bar=$(val shell menubar-red); off=$(val ncrp-disab
 [ "${cap:-1}" = 0 ] && pass "a program's paint over its title bar is not seen" || fail "the title bar was painted over: $cap red pixels"
 [ "${bar:-0}" -gt 0 ] && pass "its paint in the menu bar is seen ($bar red pixels)" || fail "its paint in the menu bar was left out"
 [ "${off:-0}" -gt 0 ] && pass "with DWM's frame turned off, its paint over the title bar is seen ($off)" || fail "DWMNCRP_DISABLED: the paint was left out"
+own=$(printf '%s\n' "$out" | sed -n 's/^own-titlebar top-red=\([0-9]*\).*/\1/p')
+[ "${own:-0}" -gt 0 ] && pass "a window that took its title bar into its client area paints it ($own)" || fail "an own title bar in the client area was left out"
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

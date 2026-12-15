@@ -63,6 +63,32 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l)
     return ret;
 }
 
+/* a window that takes its title bar into its client area (WM_NCCALCSIZE), as custom title bars do,
+ * and paints its own title there through GetWindowDC: DWM draws nothing over a client area */
+static LRESULT CALLBACK client_proc(HWND h, UINT m, WPARAM w, LPARAM l)
+{
+    if (m == WM_NCCALCSIZE && w)
+    {
+        NCCALCSIZE_PARAMS *p = (NCCALCSIZE_PARAMS *)l;
+        LONG top = p->rgrc[0].top;
+        LRESULT ret = DefWindowProcW(h, m, w, l);
+        p->rgrc[0].top = top;
+        return ret;
+    }
+    if (m == WM_APP)
+    {
+        RECT wr, r;
+        HDC dc = GetWindowDC(h);
+        HBRUSH red = CreateSolidBrush(RGB(255, 0, 0));
+        GetWindowRect(h, &wr);
+        SetRect(&r, 0, 0, wr.right - wr.left, 24);
+        FillRect(dc, &r, red);
+        ReleaseDC(h, dc);
+        DeleteObject(red);
+    }
+    return DefWindowProcW(h, m, w, l);
+}
+
 static void pump(DWORD ms)
 {
     MSG msg; DWORD t = GetTickCount();
@@ -126,6 +152,18 @@ int main(int argc, char **argv)
     pump(400);
     report(out, "shell", w1);
     report(out, "ncrp-disabled", w2);
+    {
+        WNDCLASSW wc3 = { 0 };
+        HWND w3;
+        wc3.lpfnWndProc = client_proc; wc3.lpszClassName = L"SgNcClient"; wc3.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+        RegisterClassW(&wc3);
+        w3 = CreateWindowW(L"SgNcClient", L"own title bar", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 20, 360, 460, 200, NULL, NULL, NULL, NULL);
+        SetWindowPos(w3, NULL, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        pump(400);
+        SendMessageW(w3, WM_APP, 0, 0);
+        pump(200);
+        fprintf(out, "own-titlebar top-red=%d\n", red_in(w3, 4, 20));
+    }
     fprintf(out, "done=1\n");
     fclose(out);
     return 0;
