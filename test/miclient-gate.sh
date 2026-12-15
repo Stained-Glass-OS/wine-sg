@@ -23,14 +23,17 @@
 #       -Filter "DriveType=3", -Namespace root/wmi MSStorageDriver_FailurePredictStatus,
 #       Get-CimClass, Invoke-CimMethod (static and on an instance), New-CimSession,
 #       an unknown class's error, a remote session's refusal, a CDXML module;
-#     - as a standard user (bob): what WMI answers them -- the OS, and no
-#       SMART status (MSStorageDriver_FailurePredictStatus) -- the same rules as WMI.
+#     - as a standard user (bob): what WMI answers them -- the OS -- and, as on
+#       Windows, "access denied" for root\wmi's SMART classes (patches 8439/8440,
+#       ledger i1504): PermissionDenied through CIM, 0x80041003 through WbemScripting.
 #
 #   WINE=.../wine test/miclient-gate.sh                             (host)
 #   SG_VM_SSH="ssh -i KEY -p 2717 root@127.0.0.1" test/miclient-gate.sh (VM too; WINE=/nonexistent: VM only)
 #
 # Mutants (dlls/mi/main.c): SG_MUTANT_MI_NO_APPLICATION, SG_MUTANT_MI_REMOTE_SESSIONS,
-# SG_MUTANT_MI_UNKNOWN_CLASS_EMPTY, SG_MUTANT_MI_QUERY_ON_WORKER.
+# SG_MUTANT_MI_UNKNOWN_CLASS_EMPTY, SG_MUTANT_MI_QUERY_ON_WORKER (host);
+# SG_MUTANT_MI_DENIED_AS_INVALID_CLASS (mi), SG_MUTANT_WMI_SMART_DENIED_EMPTY
+# (wbemprox/builtin.c) (VM).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -85,8 +88,12 @@ $o = Get-CimInstance Win32_OperatingSystem
 "os=$($o.Caption)|$($o.LastBootUpTime.GetType().Name)|$($o.TotalVisibleMemorySize.GetType().Name)"
 $d = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DriveType=3")
 "fixed=$(($d | ForEach-Object DeviceID) -join ',')|$(@($d | Where-Object DriveType -ne 3).Count)"
-$f = @(Get-CimInstance -Namespace root/wmi MSStorageDriver_FailurePredictStatus -ErrorAction SilentlyContinue)
-"predict=$($f.Count)|$(($f | ForEach-Object { $_.PredictFailure }) -join ',')"
+$e = $null; $f = @(Get-CimInstance -Namespace root/wmi MSStorageDriver_FailurePredictStatus -ErrorVariable e -ErrorAction SilentlyContinue)
+"predict=$($f.Count)|$(($f | ForEach-Object { $_.PredictFailure }) -join ',')|$(if ($e) { $e[0].CategoryInfo.Category })"
+try {
+    $n = 0; foreach ($x in (New-Object -ComObject WbemScripting.SWbemLocator).ConnectServer('.', 'root\wmi').ExecQuery('SELECT * FROM MSStorageDriver_FailurePredictData')) { $n++ }
+    "wbemsmart=$n"
+} catch { "wbemsmart=error|$('{0:x}' -f $_.Exception.HResult)|$($_.Exception.InnerException.ErrorCode)|$($_.Exception.Message)" }
 $c = Get-CimClass Win32_Process
 "class=$($c.CimClassName)|$(($c.CimClassMethods | ForEach-Object Name) -join ',')|$($c.CimClassProperties['Handle'].Flags)"
 $r = Invoke-CimMethod -ClassName StdRegProv -MethodName GetStringValue -Arguments @{hDefKey=[uint32]2147483650; sSubKeyName='SOFTWARE\Microsoft\Windows NT\CurrentVersion'; sValueName='CurrentBuildNumber'}
@@ -146,10 +153,12 @@ PS
             has "$u: a CDXML module's cmdlet (Win32_LogicalDisk -DriveType 3)" "$(k "$OUT" cdxml)" '^\(.*,\)\?C:\(,.*\)\?$'
             if [ $u = sgsystem ]; then
                 has "SYSTEM: Invoke-CimMethod on an instance (GetOwner)" "$(k "$OUT" owner)" '^0|SYSTEM$'
-                [ -n "$SATA" ] && has "SYSTEM: root/wmi MSStorageDriver_FailurePredictStatus (SMART, elevated)" "$(k "$OUT" predict)" '^[1-9][0-9]*|False'
+                [ -n "$SATA" ] && has "SYSTEM: root/wmi MSStorageDriver_FailurePredictStatus (SMART, elevated)" "$(k "$OUT" predict)" '^[1-9][0-9]*|False.*|$'
+                [ -n "$SATA" ] && has "SYSTEM: WbemScripting MSStorageDriver_FailurePredictData" "$(k "$OUT" wbemsmart)" '^[1-9][0-9]*$'
             else
                 has "bob: Invoke-CimMethod on an instance (GetOwner): his own process" "$(k "$OUT" owner)" '^0|bob$'
-                has "bob: no SMART status through CIM, as through WMI" "$(k "$OUT" predict)" '^0|$'
+                has "bob: SMART status through CIM: PermissionDenied, as on Windows (i1504)" "$(k "$OUT" predict)" '^0||PermissionDenied$'
+                has "bob: SMART data through WbemScripting: access denied (0x80041003)" "$(k "$OUT" wbemsmart)" '^error|.*\(80041003\|[Aa]ccess [Dd]enied\)'
             fi
         done
     fi
