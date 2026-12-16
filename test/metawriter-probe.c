@@ -148,7 +148,13 @@ static void test_classes(void)
         hr = IWICMetadataReader_GetMetadataFormat(reader, &format);
         check(hr == S_OK && IsEqualGUID(&format, &handlers[i].format), "%s: format (%#lx)", n, hr);
         hr = IWICMetadataReader_GetCount(reader, &count);
-        check(hr == S_OK && count == 0, "%s: no items yet (%#lx, %u)", n, hr, count);
+        /* Windows gives some handlers their default items when they are made (Wine's metadata
+         * tests: unknown, cHRM, gAMA, hIST, tIME, bKGD, GCE, APE, comment); the others have none */
+        if (strstr(n, "Unknown") || strstr(n, "cHRM") || strstr(n, "gAMA") || strstr(n, "hIST") || strstr(n, "tIME")
+                || strstr(n, "GCE") || strstr(n, "APE") || strstr(n, "comment"))
+            check(hr == S_OK, "%s: items when new (%#lx, %u)", n, hr, count);
+        else
+            check(hr == S_OK && count == 0, "%s: no items yet (%#lx, %u)", n, hr, count);
 
         hr = IWICMetadataReader_GetMetadataHandlerInfo(reader, &info);
         check(hr == S_OK && info, "%s: handler info (%#lx)", n, hr);
