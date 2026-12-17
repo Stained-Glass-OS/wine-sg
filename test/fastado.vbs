@@ -38,7 +38,7 @@ Check rs.Fields(1).Value = "uno", "Collect put by index"
 Check rs.Fields("name").ActualSize = 3, "ActualSize of a string"
 Check rs.Fields("id").ActualSize = 4, "ActualSize of an integer"
 Check rs.Fields("id").Status = 0, "field status is OK"
-Check rs.Fields("id").Precision = 255, "precision is not available"
+Check rs.Fields("id").Precision = 0, "an appended field has precision 0, as on Windows"
 Check rs.DataMember = "", "DataMember starts empty"
 rs.DataMember = "m"
 Check rs.DataMember = "m", "DataMember round trips"
@@ -65,6 +65,10 @@ Check rs.Fields("name").Value = "two", "original keeps its position"
 c.MoveFirst
 Check c.Fields("name").Value = "uno", "clone has the values"
 Check rs.Fields("name").Value = "two", "moving the clone leaves the original"
+c.MoveLast
+c.Fields("name").Value = "dos"
+c.Update
+Check rs.Fields("name").Value = "dos", "a clone shares the rows, as on Windows"
 
 Set nxt = rs.NextRecordset
 Check nxt Is Nothing, "no next recordset"
