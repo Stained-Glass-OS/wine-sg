@@ -208,4 +208,12 @@ __declspec(dllexport) SQLRETURN WINAPI SQLDriverConnectW( SQLHANDLE h, HWND w, S
     return SQL_SUCCESS;
 }
 
+/* exported so that the Driver Manager takes this for a Unicode driver, as Windows' does: a driver
+ * without SQLConnectW is an ANSI one, and its text is asked for as SQL_C_CHAR */
+__declspec(dllexport) SQLRETURN WINAPI SQLConnectW( SQLHANDLE h, SQLWCHAR *dsn, SQLSMALLINT dsn_len, SQLWCHAR *user,
+                                                    SQLSMALLINT user_len, SQLWCHAR *pwd, SQLSMALLINT pwd_len )
+{
+    return SQL_SUCCESS;
+}
+
 BOOL WINAPI DllMain( HINSTANCE h, DWORD reason, void *reserved ) { return TRUE; }
