@@ -13,7 +13,7 @@
 #   WINE=/opt/wine-sg/bin/wine test/vbsbuiltins-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
 # Mutants: SG_MUTANT_ERASE_NOOP (vbscript/interp.c),
-# SG_MUTANT_LENB_CHARS (vbscript/global.c).
+# SG_MUTANT_LENB_CHARS (vbscript/global.c), SG_MUTANT_TIMEVALUE_DIFF (vbscript/global.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

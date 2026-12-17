@@ -9,7 +9,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/dxcore-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants: SG_MUTANT_NO_D3D12_ATTRIBUTE, SG_MUTANT_NEW_ADAPTER (dxcore/main.c).
+# Mutants: SG_MUTANT_NO_D3D12_ATTRIBUTE, SG_MUTANT_NEW_ADAPTER (dxcore/dxcore.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

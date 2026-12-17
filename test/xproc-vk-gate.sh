@@ -11,11 +11,21 @@
 # "frame": the host's window gains a caption after the other process made its
 # surface (Opera's "Quit Opera?" dialog); the other process's X window must
 # move to the new client area, or clicks land 20-odd pixels from what is
-# drawn. Mutant SG_MUTANT_FOREIGN_CLIENT_STAYS (window.c) must fail it.
+# drawn. Mutant SG_MUTANT_FOREIGN_CLIENT_STAYS (window.c) must fail it ("still").
+# Mutant SG_MUTANT_FOREIGN_UPSTREAM (winex11 window.c + init.c, Wine 12 as
+# upstream has it) must fail "lone": nothing is drawn in a top-level with no
+# child window. (A window with child windows is drawn offscreen and copied
+# at each present, for its own process's frames too, so its last frame stays
+# where it was drawn until the next present: not checked here.)
 # "race": the caption comes while the other process is making its surface,
 # after it read where the client area was (the gate widens that moment with
-# WINE_SG_FOREIGN_CLIENT_DELAY_MS); the window must still end up over the
+# WINE_SG_FOREIGN_CLIENT_DELAY_MS on Wine 10.0; on Wine 12 the other process
+# places its surface again at each present, and the variable is gone); the window must still end up over the
 # client area. Mutant SG_MUTANT_FOREIGN_CLIENT_NO_RECHECK must fail it.
+# Where the X server shows the Vulkan surface (Wine 12: the other process's
+# client surface), the probe also reads the screen: red in the client area
+# and not over the caption ("drawn client=1 caption=0") passes; otherwise the
+# other process's X window's place is compared with the client area's.
 #
 #   WINE=/opt/wine-sg/bin/wine DXVK=/opt/sg-d3d/dxvk/x64 test/xproc-vk-gate.sh
 set -u
@@ -61,15 +71,23 @@ frame_case() {
     sleep "$3"
     want=$(tr -d '\r' < "$T/$1.out" | sed -n 's/^frame red=[01] offset=\([0-9]*\),\([0-9]*\)$/+\1+\2/p')
     got=$(xwininfo -root -tree 2>/dev/null | grep -A3 '"xproc"' | sed -n 's/^ *0x[0-9a-f]* (has no name): ()  [0-9]*x[0-9]*\(+[0-9]*+[0-9]*\) .*/\1/p' | head -1)
-    echo "      $1: $(tr -d '\r' < "$T/$1.out"), the other process's X window at $got"
+    wait "$FP"
+    drawn=$(tr -d '\r' < "$T/$1.out" | sed -n 's/^drawn client=\([01]\) caption=\([01]\)$/\1\2/p')
+    echo "      $1: $(tr -d '\r' < "$T/$1.out" | tr '\n' ' '), the other process's X window at $got"
     if [ -z "$want" ]; then echo "FAIL  $1: the other process did not present, or the host found no frame"; fail=1
     elif [ "$want" = "+0+0" ]; then echo "FAIL  $1: the caption did not move the client area (no test)"; fail=1
+    elif [ "$drawn" = 10 ]; then echo "PASS  the other process's frame is drawn in the client area, not over the caption, when the window gains a frame $2"
+    elif [ "$drawn" = 11 ] || [ "$drawn" = 01 ]; then echo "FAIL  $1: the other process's frame is drawn over the caption (client=${drawn%?})"; fail=1
     elif [ "$got" = "$want" ]; then echo "PASS  the other process's surface follows the client area when the window gains a frame $2"
     else echo "FAIL  $1: the other process's surface stayed at $got, the client area is at $want"; fail=1; fi
-    wait "$FP"
 }
 frame_case frame "after it was made" 0.5
 # the surface is made 2 s after the other process read the client area
 frame_case race "while it is being made" 4 2000
+# a top-level with no child window (a dialog: Opera's "Quit Opera?"): drawn at all, and where
+frame_case lone "with no child window" 0.5
+# ... and when the other process stopped presenting before the caption came: its last frame
+# moves too (the window's own process moves it)
+frame_case still "after its last present" 0.5
 [ $fail = 0 ] && { echo "RESULT: PASS"; exit 0; }
 echo "RESULT: FAIL"; exit 1

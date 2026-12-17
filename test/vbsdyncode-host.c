@@ -124,8 +124,8 @@ int main(void)
     VariantInit(&v);
     parse->lpVtbl->ParseScriptText(parse, L"synErr", NULL, NULL, NULL, 0, 0, SCRIPTTEXT_ISEXPRESSION, &v, NULL);
     printf("syntax error in Execute: %#lx, Err.Number %ld, %d reported\n", hr, V_VT(&v) == VT_I4 ? V_I4(&v) : -1, script_errors);
-    check(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == 1002 && !script_errors,
-          "a syntax error in Execute is raised in the script (1002), not reported to the site");
+    check(hr == S_OK && V_VT(&v) == VT_I4 && V_I4(&v) == 1006 && !script_errors,
+          "a syntax error in Execute is raised in the script (Expected ')', 1006), not reported to the site");
     VariantClear(&v);
 
     IActiveScript_Close(script);

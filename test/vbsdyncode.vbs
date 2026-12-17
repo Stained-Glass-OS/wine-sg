@@ -62,11 +62,13 @@ Nest
 
 On Error Resume Next
 Execute "x = (1"
-Call Check(ErrOf() = 1002, "a syntax error in Execute is error 1002, raised where On Error handles it")
+' Expected ')' is error 1006 on Windows (Wine's run.c "x = (1 + 2", tested on Windows)
+Call Check(ErrOf() = 1006, "a syntax error in Execute (Expected ')', 1006) is raised where On Error handles it")
 Dim n : n = Eval("1/0")
 Call Check(ErrOf() = 11, "an error inside Eval is raised in the caller (division by zero, 11)")
 Execute "Dim gx"
-Call Check(ErrOf() <> 0, "redeclaring a global by Execute: Name redefined")
+' a later compile unit may Dim a global scalar again (Wine's lang.vbs TestExecuteGlobalRedim, tested on Windows)
+Call Check(ErrOf() = 0, "redeclaring a global scalar by Execute is allowed")
 On Error GoTo 0
 
 Dim r : Set r = GetRef("Twice")
