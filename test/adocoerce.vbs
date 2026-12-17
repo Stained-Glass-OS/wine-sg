@@ -22,6 +22,8 @@ rs.Fields.Append "when", 135, , &H20   ' adDBTimeStamp, nullable
 rs.Fields.Append "name", 202, 20, &H20 ' adVarWChar
 rs.Fields.Append "flag", 11            ' adBoolean
 rs.Fields.Append "any", 12             ' adVariant
+' a fabricated recordset adds rows only under an updatable lock (read-only, the default: 3251), as on Windows
+rs.LockType = 3
 rs.Open
 rs.AddNew
 rs("a") = "5"

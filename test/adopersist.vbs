@@ -13,6 +13,8 @@ rs.Fields.Append "Price", 6, , 32
 rs.Fields.Append "Born", 7, , 32
 rs.Fields.Append "Ok", 11
 rs.Fields.Append "Code", 200, 10, 32
+' a fabricated recordset adds rows only under an updatable lock (read-only, the default: 3251), as on Windows
+rs.LockType = 3
 rs.Open
 rs.AddNew : rs("Id") = 1 : rs("Name") = "Ann" : rs("Price") = CCur("12.5") : rs("Born") = DateSerial(1990, 5, 17) + TimeSerial(8, 30, 0) : rs("Ok") = True : rs("Code") = "a1" : rs.Update
 rs.AddNew : rs("Id") = 2 : rs("Name") = "Bo" : rs("Price") = Null : rs("Born") = DateSerial(2001, 12, 31) : rs("Ok") = False : rs("Code") = "b2" : rs.Update

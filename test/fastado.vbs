@@ -22,6 +22,8 @@ For Each f In rs.Fields
     n = n + 1
 Next
 Check n = 2, "enumerating the fields"
+' a fabricated recordset adds rows only under an updatable lock (read-only, the default: 3251), as on Windows
+rs.LockType = 3
 rs.Open
 rs.AddNew
 rs.Fields("id").Value = 1

@@ -218,6 +218,7 @@ Check rs.Fields("id").Value = 1 And rs.RecordCount = 2, "no sort is the order th
 Dim vr, holder
 Set vr = CreateObject("ADODB.Recordset")
 vr.Fields.Append "v", 12
+vr.LockType = 3
 vr.Open
 vr.AddNew
 Sub PutVar(x)
