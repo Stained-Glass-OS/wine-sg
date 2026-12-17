@@ -19,6 +19,8 @@ rs.Open
 rs.AddNew : rs("Id") = 1 : rs("Name") = "Ann" : rs("Price") = CCur("12.5") : rs("Born") = DateSerial(1990, 5, 17) + TimeSerial(8, 30, 0) : rs("Ok") = True : rs("Code") = "a1" : rs.Update
 rs.AddNew : rs("Id") = 2 : rs("Name") = "Bo" : rs("Price") = Null : rs("Born") = DateSerial(2001, 12, 31) : rs("Ok") = False : rs("Code") = "b2" : rs.Update
 rs.AddNew : rs("Id") = 3 : rs("Name") = "Cy & <x> 'q'" : rs("Price") = CCur("0.25") : rs("Born") = DateSerial(1970, 1, 1) : rs("Ok") = True : rs("Code") = Null : rs.Update
+' each check reads only its own step's error (On Error Resume Next keeps an earlier one)
+Err.Clear
 rs.Save f1, 1
 WScript.Echo "save=" & Hex(Err.Number) : Err.Clear
 
@@ -43,6 +45,7 @@ Set r3 = CreateObject("ADODB.Recordset")
 r3.Open f2, "Provider=MSPersist;", 3, 4, 256
 WScript.Echo "mspersist=" & Hex(Err.Number) & "," & r3.RecordCount & "," & r3("Name") : Err.Clear
 r3.Close
+Err.Clear
 
 ' a Stream
 Set stm = CreateObject("ADODB.Stream")
