@@ -348,6 +348,16 @@ int main(void)
         IDirectorySearch_GetNextRow(ds, h);
         hr = IDirectorySearch_GetPreviousRow(ds, h); P("PREV_NOCACHE=%08lx\n", hr);
         IDirectorySearch_CloseSearchHandle(ds, h);
+
+        /* GetInfo searches the object with preferences of its own; the application's (one level here) stay */
+        {
+            int rows = 0;
+            hr = IADs_GetInfo(users); P("GETINFO_SEARCHER=%08lx\n", hr);
+            IDirectorySearch_ExecuteSearch(ds, (LPWSTR)L"(objectClass=*)", attrs, 1, &h);
+            while (IDirectorySearch_GetNextRow(ds, h) == S_OK) rows++;
+            IDirectorySearch_CloseSearchHandle(ds, h);
+            P("PREFS_KEPT=%d\n", rows > 1);
+        }
         pref[0].vValue.Boolean = TRUE; IDirectorySearch_SetSearchPreference(ds, pref, 1);
 
 #define PREF(key, p, type, field, val) do { pref[0].dwSearchPref = p; memset(&pref[0].vValue, 0, sizeof(pref[0].vValue)); pref[0].vValue.dwType = type; pref[0].vValue.field = val; pref[0].dwStatus = 99; \
