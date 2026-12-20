@@ -14,7 +14,9 @@
 #   WINE=... test/displayset-gate.sh
 # A lock screen started later, on a new X server of another size, has that X server's displays,
 # not the record the last lock screen left.
-# Mutants: SG_MUTANT_DISPLAY_SET_SHARED, SG_MUTANT_DISPLAY_SET_STALE (dlls/win32u/sysparams.c).
+# The sign-in screen (8923): no set, but SG_DISPLAY_SERVER: on a new X server, that X server's displays.
+# Mutants: SG_MUTANT_DISPLAY_SET_SHARED, SG_MUTANT_DISPLAY_SET_STALE, SG_MUTANT_DISPLAY_SERVER_IGNORED
+# (dlls/win32u/sysparams.c).
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
 WINE=${WINE:-/opt/wine-sg/bin/wine}
@@ -29,8 +31,8 @@ fail() { printf 'FAIL %s\n' "$*"; fails=$((fails + 1)); }
 for t in Xvfb xdpyinfo "$MINGW"; do command -v "$t" >/dev/null || { echo "SKIP: $t missing"; exit 77; }; done
 cleanup() { set +e; [ -n "$SP" ] && kill "$SP" 2>/dev/null; [ -n "$LP" ] && kill "$LP" 2>/dev/null
             WINEPREFIX=$W/prefix "$WINESERVER" -k 2>/dev/null; sg_kill_prefix "$W/prefix"
-            [ -n "$XA" ] && kill "$XA" 2>/dev/null; [ -n "$XB" ] && kill "$XB" 2>/dev/null; sleep 1
-            rm -rf "$W" "/tmp/.X${DA}-lock" "/tmp/.X${DB}-lock"; }
+            [ -n "$XA" ] && kill "$XA" 2>/dev/null; [ -n "$XB" ] && kill "$XB" 2>/dev/null; [ -n "${XC:-}" ] && kill "$XC" 2>/dev/null; sleep 1
+            rm -rf "$W" "/tmp/.X${DA}-lock" "/tmp/.X${DB}-lock" "/tmp/.X${DC:-0}-lock"; }
 trap cleanup EXIT; trap "exit 1" INT TERM
 TMPDIR=/var/tmp "$MINGW" -O2 -o "$W/probe.exe" "$HERE/displayset-probe.c" -luser32 || { fail "probe did not build"; exit 1; }
 Xvfb ":$DA" -screen 0 1280x800x24 -nolisten tcp >/dev/null 2>&1 & XA=$!
@@ -97,5 +99,26 @@ sleep 6
 l3=$(probe lock)
 case "$l3" in "SCREEN 1440x900 VIRT 0,0 1440x900 MONS 1 "*) pass "the next lock screen, on a new X server: its displays ($l3)" ;;
     *) fail "the next lock screen, on a new 1440x900 X server: '$l3' (the last one's record?)" ;; esac
+# The sign-in screen (wine-sg 8923, GitHub #52): no display set of its own -- the machine's
+# record, which the last session's Wine wrote -- but an id for each X server it gets
+# (SG_DISPLAY_SERVER, from sg-login-ui). On a new X server of another size its Wine has that X
+# server's displays, not the session's record; a second program of it reads the same.
+DC=$((DB + 100)) XC=
+Xvfb ":$DC" -screen 0 1024x768x24 -nolisten tcp >/dev/null 2>&1 & XC=$!
+i=0; while ! DISPLAY=":$DC" xdpyinfo >/dev/null 2>&1 && [ $i -lt 40 ]; do sleep 0.25; i=$((i + 1)); done
+signin() { DISPLAY=":$DC" SG_DISPLAY_SERVER="signin-$SIGNN" SG_WINSTATION='SgGateSignin\Default' "$WINE" "$@"; }
+SIGNN=1
+s4=$(probe session)
+case "$s4" in "SCREEN 1280x800 "*) ;; *) fail "the session's program before the sign-in screen: '$s4'" ;; esac
+signin "$W/probe.exe" hold >/dev/null 2>&1 & GP=$!
+sleep 6
+g1=$(probe signin)
+case "$g1" in "SCREEN 1024x768 VIRT 0,0 1024x768 MONS 1 "*) pass "the sign-in screen, on an X server of its own: its displays ($g1)" ;;
+    *) fail "the sign-in screen on a new 1024x768 X server: '$g1' (the session's record?)" ;; esac
+kill "$GP" 2>/dev/null; wait "$GP" 2>/dev/null
+for p in $(pgrep -u "$(id -u)" -f 'explorer.exe /desktop$'); do
+    { tr '\0' '\n' < "/proc/$p/environ"; } 2>/dev/null | grep -qx "SG_DISPLAY_SERVER=signin-1" && kill -9 "$p"
+done
+kill "$XC"; wait "$XC" 2>/dev/null; rm -f "/tmp/.X${DC}-lock"
 echo "displayset-gate: $fails failure(s)"
 [ "$fails" = 0 ]
