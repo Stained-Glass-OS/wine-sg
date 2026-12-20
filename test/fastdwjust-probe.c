@@ -185,6 +185,16 @@ int main(void)
         CHECKF(hr == S_OK && CLOSE(hm.left + hm.width, 200.0), "hit test: the line's last character ends at the width (%.3f + %.3f)", hm.left, hm.width);
         hr = IDWriteTextLayout_HitTestPoint(layout2, 199.0f, 3.0f, &trailing, &inside, &hm);
         CHECKF(hr == S_OK && hm.textPosition == last, "hit test at the right edge is the last character (%u vs %u)", hm.textPosition, last);
+        /* a blank of a justified line is as wide as it was stretched */
+        {
+            DWRITE_HIT_TEST_METRICS hl;
+            UINT32 blank = 0;
+
+            while (text[blank] && text[blank] != ' ') blank++;
+            IDWriteTextLayout_HitTestTextPosition(layout, blank, FALSE, &px, &py, &hl);
+            hr = IDWriteTextLayout_HitTestTextPosition(layout2, blank, FALSE, &px, &py, &hm);
+            CHECKF(hr == S_OK && hm.width > hl.width + 0.5f, "hit test: a blank of the line is stretched (%.3f vs %.3f)", hm.width, hl.width);
+        }
     }
 
     /* back to leading, without a new layout */
@@ -260,7 +270,6 @@ int main(void)
     }
     IDWriteTextLayout_Release(layout2);
 
-    IDWriteTextLayout_Release(layout);
     IDWriteFactory_Release(factory);
     printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
     return failures != 0;
