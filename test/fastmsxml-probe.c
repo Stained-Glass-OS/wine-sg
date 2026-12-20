@@ -274,7 +274,10 @@ static void test_import_nodefromid(void)
         check(SUCCEEDED(hr) && xml_is(dst, L"<r><t k=\"v\">text</t></r>"), "imported node can be appended");
     }
     hr = GET(dst, L"importNode", &r, 2, vdisp(t), vbool(0));
-    check(SUCCEEDED(hr) && xml_is(V_UNKNOWN(&r), L"<t k=\"v\"/>"), "importNode shallow copy");
+    /* attributes, no children; written as an empty element in either form (Wine 12
+       keeps whether the source was written <t/> or <t></t>, as cloneNode does) */
+    check(SUCCEEDED(hr) && (xml_is(V_UNKNOWN(&r), L"<t k=\"v\"/>") || xml_is(V_UNKNOWN(&r), L"<t k=\"v\"></t>")),
+          "importNode shallow copy");
 
     idd = newdoc(L"<!DOCTYPE r [<!ATTLIST a id ID #IMPLIED>]><r><a id='x1'/><a id='x2'/></r>");
     hr = GET(idd, L"nodeFromID", &r, 1, vbstr(L"x2"));
