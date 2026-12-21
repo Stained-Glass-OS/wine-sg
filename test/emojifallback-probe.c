@@ -47,11 +47,14 @@ static HRESULT WINAPI src_text_before(IDWriteTextAnalysisSource *iface, UINT32 p
     return S_OK;
 }
 static DWRITE_READING_DIRECTION WINAPI src_dir(IDWriteTextAnalysisSource *iface) { return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT; }
+/* the text's locale: "en-us", or "maploc LOCALE ..." (test/monoemoji-gate.sh: Chromium's und-Zsym/und-Zsye) */
+static WCHAR g_locale[64] = L"en-us";
+static const WCHAR *g_base = L"Segoe UI";   /* maploc: no base family, the fallback's own mapping */
 static HRESULT WINAPI src_locale(IDWriteTextAnalysisSource *iface, UINT32 pos, UINT32 *len, const WCHAR **locale)
 {
     struct source *s = (struct source *)iface;
     *len = s->len - pos;
-    *locale = L"en-us";
+    *locale = g_locale;
     return S_OK;
 }
 static HRESULT WINAPI src_subst(IDWriteTextAnalysisSource *iface, UINT32 pos, UINT32 *len, IDWriteNumberSubstitution **subst)
@@ -98,7 +101,7 @@ static void map(IDWriteFactory2 *factory, const char *arg)
     /* "2764+FE0F": a sequence, one string */
     for (p = arg; p; p = strchr(p, '+') ? strchr(p, '+') + 1 : NULL)
         src.len += to_utf16(strtoul(p, NULL, 16), text + src.len);
-    IDWriteFontFallback_MapCharacters(fallback, &src.iface, 0, src.len, collection, L"Segoe UI",
+    IDWriteFontFallback_MapCharacters(fallback, &src.iface, 0, src.len, collection, g_base,
             DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, &mapped, &font, &scale);
     if (font)
     {
@@ -208,10 +211,16 @@ int main(int argc, char **argv)
     if (argc < 3) return 2;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, &IID_IDWriteFactory2, (IUnknown **)&factory)))
     { printf("NOFACTORY\n"); return 1; }
-    for (i = 2; i < argc; i++)
+    i = 2;
+    if (!strcmp(argv[1], "maploc") && argc > 3)
+    {
+        MultiByteToWideChar(CP_UTF8, 0, argv[i++], -1, g_locale, ARRAYSIZE(g_locale));
+        g_base = NULL;
+    }
+    for (; i < argc; i++)
     {
         unsigned int cp = strtoul(argv[i], NULL, 16);
-        if (!strcmp(argv[1], "map")) map(factory, argv[i]);
+        if (!strcmp(argv[1], "map") || !strcmp(argv[1], "maploc")) map(factory, argv[i]);
         else draw(factory, cp);
         fflush(stdout);
     }
