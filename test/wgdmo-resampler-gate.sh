@@ -18,6 +18,10 @@
 # buffer with the discard flag refused), RES_TYPES (an input / output type
 # missing from the enumeration), RES_NOCLEAR (clearing the types does nothing),
 # RES_NODRAIN (the MFT DRAIN message does nothing), RES_HALF (any filter length).
+# Wine 12: the resampler DMO is dlls/resampledmo (resampler.c, dmo_state.c) and
+# dlls/winegstreamer/dmo_transform.c. Retired: RES_TYPES, RES_NOCLEAR, RES_NODRAIN
+# (the type enumeration, clearing the types and DRAIN are upstream 12's resampler
+# code now; their checks stay as regression tests).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 COMPONENT=resampler

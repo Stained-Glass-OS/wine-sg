@@ -8,8 +8,9 @@
 # ButtonPressed Pause. A window's GetForWindow gives the same controls each time
 # (test/bgplayer-probe.c). Its own session bus (dbus-run-session) and X server.
 #   WINE=/opt/wine-sg/bin/wine test/bgplayer-gate.sh
-# Mutants: SG_MUTANT_NO_PLAYBACK_REGISTRATION (tools/widl/register.c: classes declared in classes.idl
-# not registered), SG_MUTANT_SMTC_NEW_PER_CALL (dlls/windows.media.mediacontrol/main.c).
+# Mutants: SG_MUTANT_SMTC_NEW_PER_CALL (dlls/windows.media.mediacontrol/main.c). Wine 12: the
+# BackgroundMediaPlayer registration is upstream's (widl registers classes.idl's classes): the
+# NO_PLAYBACK_REGISTRATION mutant is retired, its checks stay as regression tests.
 set -u
 if [ -z "${SG_BGPLAYER_BUS:-}" ]; then
     command -v dbus-run-session >/dev/null || { echo "SKIP: dbus-run-session missing"; exit 77; }

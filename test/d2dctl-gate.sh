@@ -6,9 +6,10 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/d2dctl-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (d2d1): SG_MUTANT_D2D_COPYRT_SWAPPED_POINT (bitmap.c, destination point x/y swapped),
-# SG_MUTANT_D2D_COPYRT_NO_BOUNDS (bitmap.c, rectangle bounds unchecked),
-# SG_MUTANT_D2D_DEFAULTS (device.c, wrong defaults), SG_MUTANT_D2D_PRECISION_ANY (device.c,
+# Wine 12: CopyFromRenderTarget is upstream's (bitmap.c: through CopyFromBitmap) with our checks on top
+# (no render target, empty/inverted/outside rectangle = E_INVALIDARG): COPYRT_SWAPPED_POINT retired (the
+# copy is upstream's). Mutants (d2d1): SG_MUTANT_D2D_COPYRT_NO_BOUNDS (bitmap.c, rectangle bounds
+# unchecked), SG_MUTANT_D2D_DEFAULTS (device.c, wrong defaults), SG_MUTANT_D2D_PRECISION_ANY (device.c,
 # an unknown buffer precision is accepted), SG_MUTANT_D2D_PRIORITY_ANY (device.c, an unknown priority is accepted).
 # The probe needs the d2d1_3 interfaces: Wine's own headers are used when the system ones lack them.
 set -u

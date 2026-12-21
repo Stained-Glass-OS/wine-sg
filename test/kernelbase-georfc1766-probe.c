@@ -1,7 +1,7 @@
 /* Probe for patches/sg/5045: GetGeoInfoW(GEO_RFC1766) gives the RFC 4646 name
  * "derived from the GetGeoInfo parameters language and GeoId": the language's
- * primary part and the nation ("en-US" for 0x409 or 0x09 with the United
- * States, "zh-US" for 0x04: "ignores the locale-specific portion"). It failed
+ * primary part and the nation ("en-us" for 0x409 or 0x09 with the United
+ * States, "zh-us" for 0x04: "ignores the locale-specific portion"). It failed
  * with ERROR_CALL_NOT_IMPLEMENTED. GetGeoInfoEx still refuses the type.
  * Table driven; lines "ok"/"FAIL", last "RESULT: PASS|FAIL". */
 #include <windows.h>
@@ -14,8 +14,9 @@ int main(void)
 {
     static const struct { GEOID geo; LANGID lang; const WCHAR *want; } tests[] =
     {
-        {244, 0x409, L"en-US"}, {244, 0x09, L"en-US"}, {244, 0x04, L"zh-US"}, {244, 0x809, L"en-US"},
-        {94, 0x407, L"de-DE"}, {244, 0x407, L"de-US"}, {84, 0x40c, L"fr-FR"},
+        /* the nation in lower case, as Windows gives it ("smj-ru": kernel32's tests, test_GetGeoInfo) */
+        {244, 0x409, L"en-us"}, {244, 0x09, L"en-us"}, {244, 0x04, L"zh-us"}, {244, 0x809, L"en-us"},
+        {94, 0x407, L"de-de"}, {244, 0x407, L"de-us"}, {84, 0x40c, L"fr-fr"},
     };
     INT (WINAPI *pGetGeoInfoEx)(const WCHAR *, GEOTYPE, WCHAR *, int) =
         (void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "GetGeoInfoEx");

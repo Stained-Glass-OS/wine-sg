@@ -4,6 +4,8 @@
 # frames, bit rates, DAR->PAR, palette vs user data, packed strides (test/mfplat-vih-probe.c).
 #
 #   WINE=/opt/wine-sg/bin/wine test/mfplat-vih-gate.sh
+# Wine 12: ours on top of upstream's header code (no frame size / PAR / interlace for an empty frame, no PAR
+# without a DAR for VIDEOINFOHEADER2: Windows, mfplat's tests have them todo_wine for upstream).
 # Mutants (mfplat, -DSG_MUTANT_x): MFVIH_EMPTY_FRAME, MFVIH_PALETTE_NO_CHECK, MFVIH_NO_SIZE_CHECK, MFVIH_NO_BITRATE,
 # MFVIH_PAR_RAW, MFVIH_STRIDE_PLAIN, MFVIH_PALETTE_USERDATA.
 set -u

@@ -7,7 +7,8 @@
 # The run's log must not hold a FIXME from those functions.
 #
 #   WINE=/opt/wine-sg/bin/wine test/wgvid-vproc-gate.sh
-# Mutants (winegstreamer, -DSG_MUTANT_x): VPROC_STATUS (output status always 0), VPROC_PENDING (a read sample is
+# Wine 12: the video processor is dlls/msvproc; VPROC_PENDING retired (12 keeps no pending counter: a frame
+# is held or not, VPROC_STATUS breaks that). Mutants (msvproc, -DSG_MUTANT_x): VPROC_STATUS (output status always 0), VPROC_PENDING (a read sample is
 # still ready), VPROC_FLUSH (the FLUSH message does nothing).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

@@ -7,7 +7,8 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/mfrest2-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (mf, -DSG_MUTANT_x): SAR_CLOCK, SAR_RATE, SAR_RATE_INIT, ACTIVATE_RELEASE,
+# Wine 12: SAR_CLOCK retired (SetPresentationClock is upstream 12's: it returns GetTimeSource's result).
+# Mutants (mf, -DSG_MUTANT_x): SAR_RATE, SAR_RATE_INIT, ACTIVATE_RELEASE,
 # SESSION_STOP, SESSION_PAUSE, LOADER_ORDER.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
