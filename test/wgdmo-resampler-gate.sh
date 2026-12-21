@@ -19,9 +19,13 @@
 # missing from the enumeration), RES_NOCLEAR (clearing the types does nothing),
 # RES_NODRAIN (the MFT DRAIN message does nothing), RES_HALF (any filter length).
 # Wine 12: the resampler DMO is dlls/resampledmo (resampler.c, dmo_state.c) and
-# dlls/winegstreamer/dmo_transform.c. Retired: RES_TYPES, RES_NOCLEAR, RES_NODRAIN
-# (the type enumeration, clearing the types and DRAIN are upstream 12's resampler
-# code now; their checks stay as regression tests).
+# dlls/winegstreamer/dmo_transform.c. Retired: RES_TYPES, RES_NOCLEAR, RES_NODRAIN,
+# DMO_SFALSE, DMO_NOMORE (the type enumeration, clearing the types, DRAIN, S_FALSE and
+# DMO_E_NO_MORE_ITEMS are upstream 12's resampler code now; their checks stay as
+# regression tests). New in 12: DMO_FORMAT (the offered types keep a format block),
+# DMO_NOTSET (GetInputStatus / Flush without types succeed); DMO_FLAGS and DMO_DISCARD
+# are in dlls/resampledmo/dmo_state.c. A new input type keeps the output type (Windows,
+# upstream mf tests/transform.c test_audio_convert).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 COMPONENT=resampler
