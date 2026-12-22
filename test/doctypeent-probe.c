@@ -111,9 +111,15 @@ int main( void )
                 check( var_is( &v, NULL ), "nor a systemId", 0 );
                 IXMLDOMEntity_Release( ent );
             }
-            parent = (IXMLDOMNode *)1;
+            /* the document type is its parent, as in Windows' MSXML (Wine's
+               conformance tests: test_doctype, "EN2.DT2.D1") */
+            parent = NULL;
             hr = IXMLDOMNode_get_parentNode( node, &parent );
-            check( hr == S_FALSE && !parent, "no parent node", hr );
+            {
+                DOMNodeType ptype = 0;
+                if (parent) { IXMLDOMNode_get_nodeType( parent, &ptype ); IXMLDOMNode_Release( parent ); }
+                check( hr == S_OK && ptype == NODE_DOCUMENT_TYPE, "its parent is the document type", hr );
+            }
             IXMLDOMNode_Release( node );
         }
         node = named( ents, L"ext" );

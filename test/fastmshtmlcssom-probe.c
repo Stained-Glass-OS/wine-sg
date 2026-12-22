@@ -156,7 +156,9 @@ static void test_json(IHTMLDocument2 *doc)
     CHECK(!strcmp(j, "{\"type\":0,\"redirectCount\":0}"), "navigation.toJSON: %s", j);
     j = pstr(w, L"j3");
     CHECK(strstr(j, "\"timing\":{") && strstr(j, "\"navigation\":{\"type\":0") , "performance.toJSON: %s", j);
-    CHECK(!strcmp(pstr(w, L"k3"), "timing,navigation"), "performance.toJSON keys: %s", pstr(w, L"k3"));
+    /* the order of IHTMLPerformance's properties (DISPID_IHTMLPERFORMANCE_NAVIGATION, then _TIMING), which
+     * Wine 12's toJSON follows */
+    CHECK(!strcmp(pstr(w, L"k3"), "navigation,timing"), "performance.toJSON keys: %s", pstr(w, L"k3"));
     IDispatch_Release(w);
 }
 

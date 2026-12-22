@@ -62,6 +62,7 @@ static void adapter_props(DBusMessageIter *props)
     dict_str(props, "Alias", "s", DBUS_TYPE_STRING, &name);
     dict_str(props, "Class", "u", DBUS_TYPE_UINT32, &cls);
     dict_str(props, "Powered", "b", DBUS_TYPE_BOOLEAN, &t);
+    dict_str(props, "Connectable", "b", DBUS_TYPE_BOOLEAN, &t);
     dict_str(props, "Discoverable", "b", DBUS_TYPE_BOOLEAN, &disc);
     dict_str(props, "Pairable", "b", DBUS_TYPE_BOOLEAN, &t);
     dict_str(props, "Discovering", "b", DBUS_TYPE_BOOLEAN, &f);
@@ -136,6 +137,37 @@ static void send_error(DBusConnection *c, DBusMessage *msg, const char *name, co
     dbus_message_unref(r);
 }
 
+/* BlueZ announces changes: winebth keeps a device cache fed by these signals */
+static void emit_removed(DBusConnection *c, const char *dev)
+{
+    DBusMessage *s = dbus_message_new_signal("/", "org.freedesktop.DBus.ObjectManager", "InterfacesRemoved");
+    DBusMessageIter it, a;
+    const char *iface = "org.bluez.Device1";
+    dbus_message_iter_init_append(s, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_OBJECT_PATH, &dev);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &a);
+    dbus_message_iter_append_basic(&a, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_close_container(&it, &a);
+    dbus_connection_send(c, s, NULL);
+    dbus_message_unref(s);
+}
+
+static void emit_changed(DBusConnection *c, const char *path, const char *iface, const char *name, const char *sig,
+                         int type, const void *value)
+{
+    DBusMessage *s = dbus_message_new_signal(path, "org.freedesktop.DBus.Properties", "PropertiesChanged");
+    DBusMessageIter it, d, inv;
+    dbus_message_iter_init_append(s, &it);
+    dbus_message_iter_append_basic(&it, DBUS_TYPE_STRING, &iface);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "{sv}", &d);
+    dict_str(&d, name, sig, type, value);
+    dbus_message_iter_close_container(&it, &d);
+    dbus_message_iter_open_container(&it, DBUS_TYPE_ARRAY, "s", &inv);
+    dbus_message_iter_close_container(&it, &inv);
+    dbus_connection_send(c, s, NULL);
+    dbus_message_unref(s);
+}
+
 static DBusHandlerResult handle(DBusConnection *c, DBusMessage *msg, void *data)
 {
     const char *iface = dbus_message_get_interface(msg), *member = dbus_message_get_member(msg);
@@ -186,14 +218,27 @@ static DBusHandlerResult handle(DBusConnection *c, DBusMessage *msg, void *data)
             const char *v;
             dbus_message_iter_get_basic(&var, &v);
             logline("Set %s %s=%s", path, name, v);
-            if (!strcmp(path, DEV1) && !strcmp(name, "Alias")) snprintf(alias1, sizeof(alias1), "%s", v);
+            if (!strcmp(path, DEV1) && !strcmp(name, "Alias"))
+            {
+                const char *a = alias1;
+                snprintf(alias1, sizeof(alias1), "%s", v);
+                send_empty(c, msg);
+                emit_changed(c, path, ifn, name, "s", DBUS_TYPE_STRING, &a);
+                return DBUS_HANDLER_RESULT_HANDLED;
+            }
         }
         else
         {
             dbus_bool_t v;
             dbus_message_iter_get_basic(&var, &v);
             logline("Set %s %s=%d", path, name, v);
-            if (!strcmp(name, "Discoverable")) discoverable = v;
+            if (!strcmp(name, "Discoverable"))
+            {
+                discoverable = v;
+                send_empty(c, msg);
+                emit_changed(c, path, ifn, name, "b", DBUS_TYPE_BOOLEAN, &v);
+                return DBUS_HANDLER_RESULT_HANDLED;
+            }
         }
         send_empty(c, msg);
         return DBUS_HANDLER_RESULT_HANDLED;
@@ -207,6 +252,7 @@ static DBusHandlerResult handle(DBusConnection *c, DBusMessage *msg, void *data)
         else if (!strcmp(dev, DEV2) && have_dev2) have_dev2 = 0;
         else { send_error(c, msg, "org.bluez.Error.DoesNotExist", "Does Not Exist"); return DBUS_HANDLER_RESULT_HANDLED; }
         send_empty(c, msg);
+        emit_removed(c, dev);
         return DBUS_HANDLER_RESULT_HANDLED;
     }
     if (!strcmp(member, "ConnectProfile") || !strcmp(member, "DisconnectProfile"))

@@ -3,6 +3,8 @@
 # msxml3: IXMLDOMDocumentType entities and notations (IXMLDOMEntity, IXMLDOMNotation) (6018)
 #   WINE=/opt/wine-sg/bin/wine test/doctypeent-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
+# Mutants (dlls/msxml3): SG_MUTANT_DOCTYPE_NO_ENTITIES (node.c), SG_MUTANT_ENTITY_NO_NOTATION
+# (entity.c), SG_MUTANT_NOTATION_NO_IDS (notation.c).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"

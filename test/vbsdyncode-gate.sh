@@ -12,8 +12,11 @@
 #   WINE=/opt/wine-sg/bin/wine test/vbsdyncode-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
 # Mutants: SG_MUTANT_EXECUTE_GLOBAL_SCOPE (vbscript/interp.c),
-# SG_MUTANT_GETREF_NOTHING (vbscript/global.c),
-# SG_MUTANT_COMPILE_ERROR_REPORTED (vbscript/compile.c).
+# SG_MUTANT_FUNCREF_AFTER_CLOSE (vbscript/vbdisp.c).
+# On Wine 12 Eval/Execute/GetRef are upstream's; 1652 keeps what upstream
+# lacks: the procedure's return value, Me and class members, nested Execute
+# and undeclared variables in the procedure, and GetRef objects refusing
+# calls once the script is closed.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

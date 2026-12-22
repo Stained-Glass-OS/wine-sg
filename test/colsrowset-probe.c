@@ -2,6 +2,7 @@
  * A rowset of "SELECT * FROM People" from the gate's mock ODBC driver; its columns rowset has the mandatory
  * columns (DBCOLUMN_IDNAME first) plus the base column and table names asked for, one row per column:
  * Id, Name, Age with their numbers, types and base table People. It was E_NOTIMPL.
+ * wine-sg 6038: a value read through an ISequentialStream binding (DBTYPE_IUNKNOWN with a storage object).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #define COBJMACROS
 #define DBINITCONSTANTS
@@ -147,6 +148,38 @@ int main( void )
     IRowset_GetNextRows( cols, DB_NULL_HCHAPTER, 0, 8, &got, &prow );
     printf( "restart=%d (%08lx %Iu)\n", SUCCEEDED(hr) && got == 3, hr, got );
     if (got) IRowset_ReleaseRows( cols, got, rows, NULL, NULL, NULL );
+
+    /* wine-sg 6038: a DBTYPE_IUNKNOWN binding with a storage object (how ADO on Windows reads long
+     * columns) gives an ISequentialStream over the value; it was refused (DBBINDSTATUS_BADBINDINFO) */
+    {
+        struct { DBSTATUS status; DBLENGTH len; ISequentialStream *stream; } v;
+        DBOBJECT obj = { STGM_READ, IID_ISequentialStream };
+        IRowset *rs2 = NULL;
+        IAccessor *acc2;
+        HACCESSOR h2 = 0;
+        DBBINDING b2;
+        WCHAR buf[16] = { 0 };
+        ULONG read = 0;
+
+        ICommandText_SetCommandText( text, &DBGUID_DEFAULT, L"SELECT Id, Name FROM People ORDER BY Id" );
+        ICommandText_Execute( text, NULL, &IID_IRowset, NULL, NULL, (IUnknown **)&rs2 );
+        make_binding( &b2, 2, DBTYPE_IUNKNOWN, offsetof(__typeof__(v), stream), offsetof(__typeof__(v), status),
+                      offsetof(__typeof__(v), len), sizeof(IUnknown *) );
+        b2.pObject = &obj;
+        memset( &v, 0, sizeof(v) );
+        got = 0;
+        hr = E_FAIL;
+        if (rs2 && SUCCEEDED(IRowset_QueryInterface( rs2, &IID_IAccessor, (void **)&acc2 )) &&
+            SUCCEEDED(hr = IAccessor_CreateAccessor( acc2, DBACCESSOR_ROWDATA, 1, &b2, sizeof(v), &h2, NULL )) &&
+            SUCCEEDED(hr = IRowset_GetNextRows( rs2, DB_NULL_HCHAPTER, 0, 1, &got, &prow )) && got == 1 &&
+            SUCCEEDED(hr = IRowset_GetData( rs2, rows[0], h2, &v )) && v.stream)
+        {
+            hr = ISequentialStream_Read( v.stream, buf, sizeof(buf) - sizeof(WCHAR), &read );
+            ISequentialStream_Release( v.stream );
+        }
+        printf( "stream=%d (%08lx status %lu read %lu %ls)\n", SUCCEEDED(hr) && read == 6 && !lstrcmpW( buf, L"Ann" ),
+                hr, v.status, read, buf );
+    }
     printf( "DONE\n" );
     return 0;
 }

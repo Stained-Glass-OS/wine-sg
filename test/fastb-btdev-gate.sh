@@ -71,6 +71,6 @@ expect "HFP disconnected"      'DisconnectProfile .*dev_AA_BB_CC_DD_EE_01 000011
 expect "alias set"             'Set .*dev_AA_BB_CC_DD_EE_01 Alias=Renamed Headset'
 expect "discoverable on"       'Set /org/bluez/hci0 Discoverable=1'
 expect "discoverable off"      'Set /org/bluez/hci0 Discoverable=0'
-expect "device removed"        'RemoveDevice /org/bluez/hci0/dev_11_22_33_44_55_66'
+expect "device removed"        'RemoveDevice /org/bluez/hci0/dev_AA_BB_CC_DD_EE_01'
 [ $FAIL = 0 ] && echo "RESULT: PASS"
 exit $FAIL

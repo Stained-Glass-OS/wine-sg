@@ -85,7 +85,8 @@ prepare_tree() {
     rmdir "$tmp"
 }
 
-# The Light visual style ships pre-rendered .bmp/.cur/.ico, and a normal (non
+# The Light visual style (dlls/aero.msstyles since Wine 11: upstream renamed
+# light.msstyles to aero.msstyles) ships pre-rendered .bmp/.cur/.ico, and a normal (non
 # maintainer-mode) build packs those rather than re-rendering from the SVGs. Our
 # purple recolour (patches/sg/0031) edits the SVGs, so those images must be
 # regenerated from them, exactly as tools/buildimage does in maintainer mode --
@@ -93,7 +94,7 @@ prepare_tree() {
 # tools/buildimage only adds rsvg-convert's -o flag when RSVG equals
 # "rsvg-convert" (a full path silently drops it and every render fails).
 regenerate_theme_images() {
-    local tree=$1 dir="$1/dlls/light.msstyles" svg base ext
+    local tree=$1 dir="$1/dlls/aero.msstyles" svg base ext
     [[ -d "$dir" ]] || return 0
     if ! command -v rsvg-convert >/dev/null || ! command -v icotool >/dev/null || ! command -v convert >/dev/null; then
         log "  WARNING: rsvg-convert/icotool/convert missing; Light theme stays blue (see make deps)"
@@ -125,11 +126,11 @@ regenerate_theme_images() {
 
 # The Light style's Dark colour scheme (patches/sg/0160): dark.rc and the
 # dark_*.bmp images, generated from the Light INI and the images just rendered
-# (theme/dark.py), so Dark follows every change to Light. light.rc includes
+# (theme/dark.py), so Dark follows every change to Light. aero.rc includes
 # dark.rc; without it the style does not build, so a failure stops here.
 generate_dark_scheme() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'dark.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'dark.rc' "$dir/aero.rc" || return 0
     log "  generating the Dark colour scheme"
     python3 "$HERE/theme/dark.py" "$dir" >/dev/null
 }
@@ -137,20 +138,20 @@ generate_dark_scheme() {
 # The Light style's Rounded and Rounded Dark colour schemes (patches/sg/0486):
 # rounded.rc and the rounded_*/roundeddark_* images, derived from the Light
 # SVGs and INI by theme/rounded.py (it renders with tools/buildimage, as
-# above). light.rc includes rounded.rc; a failure stops here.
+# above). aero.rc includes rounded.rc; a failure stops here.
 generate_rounded_schemes() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'rounded.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'rounded.rc' "$dir/aero.rc" || return 0
     log "  generating the Rounded colour schemes"
     python3 "$HERE/theme/rounded.py" "$dir" >/dev/null
 }
 
 # The Horizon and Glass colour schemes (patches/sg/0743): eras.rc and the
 # horizon_*/glass_* images, drawn or recoloured from Light's by
-# theme/eras.py. light.rc includes eras.rc; a failure stops here.
+# theme/eras.py. aero.rc includes eras.rc; a failure stops here.
 generate_era_schemes() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'eras.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'eras.rc' "$dir/aero.rc" || return 0
     log "  generating the Horizon and Glass colour schemes"
     python3 "$HERE/theme/eras.py" "$dir" >/dev/null
 }

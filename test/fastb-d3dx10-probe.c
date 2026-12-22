@@ -116,17 +116,19 @@ static void test_sprite(ID3D10Device *dev, HMODULE x10)
     red = solid_srv(dev, 0xff0000ff);   /* ABGR: red */
     green = solid_srv(dev, 0xff00ff00);
 
-    /* pixel space -> clip space, y down */
-    proj.m[0] = 2.0f / 64; proj.m[5] = -2.0f / 64; proj.m[12] = -1.0f; proj.m[13] = 1.0f;
+    /* pixel space -> clip space, y up (as D3DXMatrixOrthoOffCenterLH(0, 64, 0, 64) gives): sprites are drawn
+     * with the default rasterizer state, whose back face culling a y-flipping projection would meet */
+    proj.m[0] = 2.0f / 64; proj.m[5] = 2.0f / 64; proj.m[12] = -1.0f; proj.m[13] = -1.0f;
     hr = CALL(sprite, 11, HRESULT (WINAPI *)(void *, MAT *), &proj);
     check(hr == S_OK, "sprite SetProjectionTransform");
 
     memset(s, 0, sizeof(s));
-    s[0].world = mat_id(); s[0].world.m[0] = 32; s[0].world.m[5] = 32; s[0].world.m[12] = 16; s[0].world.m[13] = 16;
+    /* a sprite is a unit quad centred on its origin (-0.5..0.5), as Windows draws it */
+    s[0].world = mat_id(); s[0].world.m[0] = 32; s[0].world.m[5] = 32; s[0].world.m[12] = 32; s[0].world.m[13] = 32;
     s[0].ts[0] = s[0].ts[1] = 1.0f; s[0].color[0] = s[0].color[1] = s[0].color[2] = s[0].color[3] = 1.0f;
     s[0].tex = red;
     s[1] = s[0];
-    s[1].world.m[0] = 8; s[1].world.m[5] = 8; s[1].world.m[12] = 0; s[1].world.m[13] = 0;
+    s[1].world.m[0] = 8; s[1].world.m[5] = 8; s[1].world.m[12] = 4; s[1].world.m[13] = 60;
     s[1].tex = green;
 
     hr = CALL(sprite, 3, HRESULT (WINAPI *)(void *, UINT), 0);

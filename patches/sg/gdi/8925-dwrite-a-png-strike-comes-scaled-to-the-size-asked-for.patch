@@ -1,0 +1,440 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] dwrite: a PNG strike comes scaled down to the size asked for
+
+GitHub #46 (follow-up: "Works, although they're a bit scuffed"): GitHub's reaction emoji in
+Brave were ragged at 16-20 px. Noto Color Emoji has one PNG strike, 109 ppem (136 px images).
+Skia (Chromium, Brave, Edge, Electron) draws the image GetGlyphImageData() returns scaled by
+ppem / pixelsPerEm, and until Skia's change of 2026-11-30 ("Add filtering for DirectWrite colour
+bitmap glyphs", not yet in the browsers people run, and years away from some Electron programs)
+with nearest-pixel sampling: a 16 px emoji was every seventh pixel of the strike, with no
+anti-aliasing. Windows programs never meet that path on Windows, whose emoji font (Segoe UI
+Emoji) is COLR outlines. When the PNG strike chosen is larger than the size asked for,
+GetGlyphImageData() now hands out the strike's image area-averaged (in premultiplied alpha) to
+that size, with pixelsPerEm that size and the origins scaled to whole pixels, so any sampling
+draws it as a good downscale of the strike; at or above the strike's size, and for any PNG it
+does not understand (interlaced, 16-bit), the strike comes as the font has it. Gate
+test/dwpngscale-gate.sh, mutant SG_MUTANT_DW_PNG_STRIKE_UNSCALED.
+---
+diff --git a/dlls/dwrite/opentype.c b/dlls/dwrite/opentype.c
+index 12cec38767..d8deb33d23 100644
+--- a/dlls/dwrite/opentype.c
++++ b/dlls/dwrite/opentype.c
+@@ -22,7 +22,10 @@
+ 
+ #include <stdint.h>
+ #include <intrin.h>
++#include <math.h>
++#include <stdlib.h>
+ #include "dwrite_private.h"
++#include "zlib.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dwrite);
+ 
+@@ -3341,6 +3344,7 @@ struct glyph_image_context
+ {
+     IDWriteFontFace5 *face;
+     struct dwrite_fonttable sbix, cblc, cbdt, svg;
++    BYTE *scaled;   /* (wine-sg 8925) a strike's PNG scaled down to the size asked for */
+ };
+ 
+ static void glyph_image_png_size(const BYTE *data, unsigned int size, DWRITE_GLYPH_IMAGE_DATA *image)
+@@ -3362,6 +3366,7 @@ static void release_glyph_image_context(struct glyph_image_context *ctx)
+         if (tables[i]->context)
+             IDWriteFontFace5_ReleaseFontTable(ctx->face, tables[i]->context);
+     }
++    free(ctx->scaled);
+     IDWriteFontFace5_Release(ctx->face);
+     free(ctx);
+ }
+@@ -3687,6 +3692,379 @@ UINT32 opentype_get_glyph_formats(IDWriteFontFace5 *fontface, UINT16 glyph, UINT
+     return ret;
+ }
+ 
++/* Stained Glass OS (wine-sg 8925, GitHub #46): a bitmap strike's PNG scaled down to the size asked for.
++ *
++ * Noto Color Emoji has one strike, 109 ppem (136 px images). Skia (Chromium, Brave, Edge, Electron) draws
++ * the image GetGlyphImageData() returns scaled by ppem / pixelsPerEm, and until Skia's change of
++ * 2026-11-30 ("Add filtering for DirectWrite colour bitmap glyphs") with nearest-pixel sampling: every
++ * seventh pixel of the strike, no anti-aliasing, so 16-20 px emoji looked ragged ("scuffed"). On Windows
++ * the emoji font (Segoe UI Emoji) is COLR outlines, so Windows apps never meet that path. When a PNG
++ * strike is larger than the size asked for, the image handed out is the strike's, area-averaged in
++ * premultiplied alpha to the size asked for (pixelsPerEm = that size, origins scaled to whole pixels):
++ * drawn 1:1 by any filter, it is what a good downscale of the strike gives. Anything not understood
++ * (interlaced or 16-bit PNG, huge images) is handed out as it is. */
++struct png_reader
++{
++    unsigned int width, height, depth, type, palette_count, trns_count;
++    BYTE palette[256][4];
++    BYTE trns_grey[2], trns_rgb[6];
++    BOOL has_trns_key;
++};
++
++static unsigned int png_be32(const BYTE *p)
++{
++    return (p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3];
++}
++
++/* Wine's zlib is built without default allocators (Z_SOLO) */
++static voidpf png_zalloc(voidpf opaque, uInt items, uInt size)
++{
++    return malloc(items * size);
++}
++
++static void png_zfree(voidpf opaque, voidpf address)
++{
++    free(address);
++}
++
++static int png_paeth(int a, int b, int c)
++{
++    int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
++    if (pa <= pb && pa <= pc) return a;
++    return pb <= pc ? b : c;
++}
++
++/* Decodes a non-interlaced 8-bit (or palette 1/2/4/8-bit) PNG to straight RGBA. */
++static BYTE *png_decode_rgba(const BYTE *data, unsigned int size, unsigned int *width, unsigned int *height)
++{
++    static const BYTE sig[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
++    struct png_reader r = { 0 };
++    unsigned int pos = 8, idat_size = 0, channels, bpp, stride, x, y, i;
++    BYTE *idat = NULL, *raw = NULL, *rgba = NULL, *prev, *cur;
++    z_stream z;
++    int ret;
++
++    if (size < 8 || memcmp(data, sig, sizeof(sig))) return NULL;
++    while (pos + 12 <= size)
++    {
++        unsigned int len = png_be32(data + pos), type = png_be32(data + pos + 4);
++        const BYTE *chunk = data + pos + 8;
++
++        if (len > size - pos - 12) goto fail;
++        if (type == 0x49484452 /* IHDR */)
++        {
++            if (len < 13 || chunk[10] || chunk[11] || chunk[12]) goto fail;
++            r.width = png_be32(chunk);
++            r.height = png_be32(chunk + 4);
++            r.depth = chunk[8];
++            r.type = chunk[9];
++        }
++        else if (type == 0x504c5445 /* PLTE */)
++        {
++            r.palette_count = min(len / 3, 256);
++            for (i = 0; i < r.palette_count; ++i)
++            {
++                r.palette[i][0] = chunk[i * 3];
++                r.palette[i][1] = chunk[i * 3 + 1];
++                r.palette[i][2] = chunk[i * 3 + 2];
++                r.palette[i][3] = 0xff;
++            }
++        }
++        else if (type == 0x74524e53 /* tRNS */)
++        {
++            if (r.type == 3)
++                for (i = 0; i < len && i < r.palette_count; ++i) r.palette[i][3] = chunk[i];
++            else if (r.type == 0 && len >= 2) { memcpy(r.trns_grey, chunk, 2); r.has_trns_key = TRUE; }
++            else if (r.type == 2 && len >= 6) { memcpy(r.trns_rgb, chunk, 6); r.has_trns_key = TRUE; }
++        }
++        else if (type == 0x49444154 /* IDAT */)
++        {
++            BYTE *n;
++            if (!(n = realloc(idat, idat_size + len))) goto fail;
++            idat = n;
++            memcpy(idat + idat_size, chunk, len);
++            idat_size += len;
++        }
++        else if (type == 0x49454e44 /* IEND */)
++            break;
++        pos += len + 12;
++    }
++
++    if (!r.width || !r.height || r.width > 1024 || r.height > 1024 || !idat) goto fail;
++    switch (r.type)
++    {
++        case 0: channels = 1; break;
++        case 2: channels = 3; break;
++        case 3: channels = 1; if (!r.palette_count) goto fail; break;
++        case 4: channels = 2; break;
++        case 6: channels = 4; break;
++        default: goto fail;
++    }
++    if (r.type == 3 ? (r.depth != 1 && r.depth != 2 && r.depth != 4 && r.depth != 8) : r.depth != 8) goto fail;
++    stride = (r.width * channels * r.depth + 7) / 8;
++    bpp = max(1, channels * r.depth / 8);
++
++    if (!(raw = malloc((stride + 1) * r.height))) goto fail;
++    memset(&z, 0, sizeof(z));
++    z.zalloc = png_zalloc;
++    z.zfree = png_zfree;
++    if (inflateInit(&z) != Z_OK) goto fail;
++    z.next_in = idat;
++    z.avail_in = idat_size;
++    z.next_out = raw;
++    z.avail_out = (stride + 1) * r.height;
++    ret = inflate(&z, Z_FINISH);
++    inflateEnd(&z);
++    if ((ret != Z_STREAM_END && ret != Z_BUF_ERROR) || z.avail_out) goto fail;
++
++    /* Undo the row filters in place. */
++    for (y = 0; y < r.height; ++y)
++    {
++        BYTE filter = raw[y * (stride + 1)];
++        cur = raw + y * (stride + 1) + 1;
++        prev = y ? raw + (y - 1) * (stride + 1) + 1 : NULL;
++        for (x = 0; x < stride; ++x)
++        {
++            int a = x >= bpp ? cur[x - bpp] : 0, b = prev ? prev[x] : 0, c = prev && x >= bpp ? prev[x - bpp] : 0;
++            switch (filter)
++            {
++                case 0: break;
++                case 1: cur[x] += a; break;
++                case 2: cur[x] += b; break;
++                case 3: cur[x] += (a + b) / 2; break;
++                case 4: cur[x] += png_paeth(a, b, c); break;
++                default: goto fail;
++            }
++        }
++    }
++
++    if (!(rgba = malloc(r.width * r.height * 4))) goto fail;
++    for (y = 0; y < r.height; ++y)
++    {
++        cur = raw + y * (stride + 1) + 1;
++        for (x = 0; x < r.width; ++x)
++        {
++            BYTE *o = rgba + (y * r.width + x) * 4;
++            switch (r.type)
++            {
++                case 0:
++                    o[0] = o[1] = o[2] = cur[x];
++                    o[3] = r.has_trns_key && !r.trns_grey[0] && r.trns_grey[1] == cur[x] ? 0 : 0xff;
++                    break;
++                case 2:
++                    memcpy(o, cur + x * 3, 3);
++                    o[3] = r.has_trns_key && !r.trns_rgb[0] && !r.trns_rgb[2] && !r.trns_rgb[4] && r.trns_rgb[1] == o[0]
++                            && r.trns_rgb[3] == o[1] && r.trns_rgb[5] == o[2] ? 0 : 0xff;
++                    break;
++                case 3:
++                {
++                    unsigned int bit = x * r.depth, index = (cur[bit / 8] >> (8 - r.depth - bit % 8)) & ((1 << r.depth) - 1);
++                    if (index >= r.palette_count) index = 0;
++                    memcpy(o, r.palette[index], 4);
++                    break;
++                }
++                case 4:
++                    o[0] = o[1] = o[2] = cur[x * 2];
++                    o[3] = cur[x * 2 + 1];
++                    break;
++                case 6:
++                    memcpy(o, cur + x * 4, 4);
++                    break;
++            }
++        }
++    }
++
++    free(raw);
++    free(idat);
++    *width = r.width;
++    *height = r.height;
++    return rgba;
++
++fail:
++    free(rgba);
++    free(raw);
++    free(idat);
++    return NULL;
++}
++
++static BYTE *png_put_chunk(BYTE *p, unsigned int type, const BYTE *data, unsigned int len)
++{
++    unsigned int crc;
++    p[0] = len >> 24; p[1] = len >> 16; p[2] = len >> 8; p[3] = len;
++    p[4] = type >> 24; p[5] = type >> 16; p[6] = type >> 8; p[7] = type;
++    if (len) memcpy(p + 8, data, len);
++    crc = crc32(0, p + 4, len + 4);
++    p[8 + len] = crc >> 24; p[9 + len] = crc >> 16; p[10 + len] = crc >> 8; p[11 + len] = crc;
++    return p + 12 + len;
++}
++
++/* Encodes straight RGBA as an 8-bit RGBA PNG. */
++static BYTE *png_encode_rgba(const BYTE *rgba, unsigned int width, unsigned int height, unsigned int *size)
++{
++    static const BYTE sig[] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
++    unsigned int raw_size = (width * 4 + 1) * height, y;
++    BYTE ihdr[13], *raw, *zbuf, *png = NULL, *p;
++    uLong zbound;
++    z_stream z;
++
++    if (!(raw = malloc(raw_size))) return NULL;
++    for (y = 0; y < height; ++y)
++    {
++        raw[y * (width * 4 + 1)] = 0;
++        memcpy(raw + y * (width * 4 + 1) + 1, rgba + y * width * 4, width * 4);
++    }
++    memset(&z, 0, sizeof(z));
++    z.zalloc = png_zalloc;
++    z.zfree = png_zfree;
++    if (deflateInit(&z, Z_DEFAULT_COMPRESSION) != Z_OK) { free(raw); return NULL; }
++    zbound = deflateBound(&z, raw_size);
++    if (!(zbuf = malloc(zbound))) { deflateEnd(&z); free(raw); return NULL; }
++    z.next_in = raw;
++    z.avail_in = raw_size;
++    z.next_out = zbuf;
++    z.avail_out = zbound;
++    if (deflate(&z, Z_FINISH) == Z_STREAM_END && (png = malloc(sizeof(sig) + 25 + 12 + z.total_out + 12)))
++    {
++        ihdr[0] = width >> 24; ihdr[1] = width >> 16; ihdr[2] = width >> 8; ihdr[3] = width;
++        ihdr[4] = height >> 24; ihdr[5] = height >> 16; ihdr[6] = height >> 8; ihdr[7] = height;
++        ihdr[8] = 8;    /* bit depth */
++        ihdr[9] = 6;    /* RGBA */
++        ihdr[10] = ihdr[11] = ihdr[12] = 0;
++        memcpy(png, sig, sizeof(sig));
++        p = png_put_chunk(png + sizeof(sig), 0x49484452 /* IHDR */, ihdr, sizeof(ihdr));
++        p = png_put_chunk(p, 0x49444154 /* IDAT */, zbuf, z.total_out);
++        p = png_put_chunk(p, 0x49454e44 /* IEND */, NULL, 0);
++        *size = p - png;
++    }
++    deflateEnd(&z);
++    free(zbuf);
++    free(raw);
++    return png;
++}
++
++struct png_scale_span
++{
++    unsigned int first, count;
++    float weights[64];
++};
++
++/* For each destination pixel along one axis, the source pixels it covers and how much of each:
++ * destination pixel d covers source [(d + d0 - o2) / s + o, (d + 1 + d0 - o2) / s + o). */
++static struct png_scale_span *png_scale_spans(unsigned int src_len, unsigned int dst_len, float s, int d0, int o2, int o)
++{
++    struct png_scale_span *spans;
++    unsigned int d, i;
++
++    if (!(spans = calloc(dst_len, sizeof(*spans)))) return NULL;
++    for (d = 0; d < dst_len; ++d)
++    {
++        float a = ((int)d + d0 - o2) / s + o, b = ((int)d + 1 + d0 - o2) / s + o, total = b - a;
++        int lo = floorf(a), hi = ceilf(b);
++
++        if (lo < 0) lo = 0;
++        if (hi > (int)src_len) hi = src_len;
++        spans[d].first = lo;
++        for (i = 0; lo + (int)i < hi && i < ARRAY_SIZE(spans[d].weights); ++i)
++        {
++            float l = max(a, lo + (int)i), r = min(b, lo + (int)i + 1);
++            spans[d].weights[i] = r > l ? (r - l) / total : 0.0f;
++        }
++        spans[d].count = i;
++    }
++    return spans;
++}
++
++static void png_scale_point(D2D1_POINT_2L *pt, float s)
++{
++    pt->x = lroundf(pt->x * s);
++    pt->y = lroundf(pt->y * s);
++}
++
++static BOOL glyph_image_scale_png(struct glyph_image_context *ctx, DWRITE_GLYPH_IMAGE_DATA *data, UINT32 ppem)
++{
++    unsigned int sw, sh, dw, dh, x, y, i, j, size;
++    struct png_scale_span *xs = NULL, *ys = NULL;
++    float s = (float)ppem / data->pixelsPerEm;
++    int ox = data->horizontalLeftOrigin.x, oy = data->horizontalLeftOrigin.y, o2x, o2y, d0x, d0y;
++    BYTE *src, *dst = NULL, *png = NULL;
++    float *pre = NULL;
++
++    if (!(src = png_decode_rgba(data->imageData, data->imageDataSize, &sw, &sh))) return FALSE;
++
++    /* The glyph origin lands on a whole destination pixel; the image covers what the strike covers. */
++    o2x = lroundf(ox * s);
++    o2y = lroundf(oy * s);
++    d0x = floorf(o2x - ox * s);
++    d0y = floorf(o2y - oy * s);
++    dw = (int)ceilf(o2x + (sw - ox) * s) - d0x;
++    dh = (int)ceilf(o2y + (sh - oy) * s) - d0y;
++    if (!dw || !dh || dw > 1024 || dh > 1024 || s * 62 < 1.0f) goto done;
++
++    if (!(xs = png_scale_spans(sw, dw, s, d0x, o2x, ox)) || !(ys = png_scale_spans(sh, dh, s, d0y, o2y, oy))) goto done;
++    if (!(pre = malloc(sw * sh * 4 * sizeof(float))) || !(dst = malloc(dw * dh * 4))) goto done;
++
++    for (i = 0; i < sw * sh; ++i)
++    {
++        float a = src[i * 4 + 3] / 255.0f;
++        pre[i * 4] = src[i * 4] * a;
++        pre[i * 4 + 1] = src[i * 4 + 1] * a;
++        pre[i * 4 + 2] = src[i * 4 + 2] * a;
++        pre[i * 4 + 3] = src[i * 4 + 3];
++    }
++
++    for (y = 0; y < dh; ++y)
++    {
++        for (x = 0; x < dw; ++x)
++        {
++            float acc[4] = { 0 };
++            BYTE *o = dst + (y * dw + x) * 4;
++
++            for (j = 0; j < ys[y].count; ++j)
++            {
++                const float *row = pre + (ys[y].first + j) * sw * 4;
++                for (i = 0; i < xs[x].count; ++i)
++                {
++                    float w = ys[y].weights[j] * xs[x].weights[i];
++                    const float *px = row + (xs[x].first + i) * 4;
++                    acc[0] += px[0] * w;
++                    acc[1] += px[1] * w;
++                    acc[2] += px[2] * w;
++                    acc[3] += px[3] * w;
++                }
++            }
++            if (acc[3] < 0.5f)
++            {
++                memset(o, 0, 4);
++                continue;
++            }
++            for (i = 0; i < 3; ++i) o[i] = min(255, lroundf(acc[i] * 255.0f / acc[3]));
++            o[3] = min(255, lroundf(acc[3]));
++        }
++    }
++
++    if (!(png = png_encode_rgba(dst, dw, dh, &size))) goto done;
++    ctx->scaled = png;
++    data->imageData = png;
++    data->imageDataSize = size;
++    data->uniqueDataId ^= ppem << 24;
++    data->pixelsPerEm = ppem;
++    data->pixelSize.width = dw;
++    data->pixelSize.height = dh;
++    data->horizontalLeftOrigin.x = o2x - d0x;
++    data->horizontalLeftOrigin.y = o2y - d0y;
++    data->horizontalRightOrigin = data->horizontalLeftOrigin;
++    png_scale_point(&data->verticalTopOrigin, s);
++    png_scale_point(&data->verticalBottomOrigin, s);
++
++done:
++    free(pre);
++    free(dst);
++    free(xs);
++    free(ys);
++    free(src);
++    return png != NULL;
++}
++
+ HRESULT opentype_get_glyph_image_data(IDWriteFontFace5 *fontface, UINT16 glyph, UINT32 ppem,
+         DWRITE_GLYPH_IMAGE_FORMATS format, DWRITE_GLYPH_IMAGE_DATA *data, void **context)
+ {
+@@ -3720,6 +4098,11 @@ HRESULT opentype_get_glyph_image_data(IDWriteFontFace5 *fontface, UINT16 glyph,
+     {
+         *data = best->data;
+         *context = ctx;
++#ifndef SG_MUTANT_DW_PNG_STRIKE_UNSCALED
++        /* (wine-sg 8925) a strike larger than the size asked for comes scaled down to it, see above */
++        if (best->format == DWRITE_GLYPH_IMAGE_FORMATS_PNG && ppem && best->ppem > ppem)
++            glyph_image_scale_png(ctx, data, ppem);
++#endif
+     }
+     else
+         release_glyph_image_context(ctx);

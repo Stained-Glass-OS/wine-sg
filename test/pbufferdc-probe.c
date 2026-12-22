@@ -57,7 +57,9 @@ int main(void)
     printf( "context=%d\n", pctx && wglMakeCurrent( pdc, pctx ) );
     wglMakeCurrent( NULL, NULL );
     if (pctx) wglDeleteContext( pctx );
-    printf( "screendc=%d\n", SetPixelFormat( GetDC( NULL ), cur, NULL ) == FALSE );
+    /* SetPixelFormat on the screen's DC (GetDC(NULL)) is not checked: Windows' answer depends on
+     * the driver (Wine's opengl32 test_setpixelformat, run on Windows, only traces it), and on
+     * Wine 12 a DC that is not a window of this process gets the format on the DC itself. */
     pReleaseDC( pb, pdc ); pDestroy( pb );
     wglDeleteContext( ctx ); ReleaseDC( hwnd, hdc ); DestroyWindow( hwnd );
     printf( "done=1\n" );

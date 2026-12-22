@@ -6,9 +6,15 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/jsonweb-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (dlls/windows.web/json_value.c, 2011): SG_MUTANT_NUMBER_TYPE (GetNumber
-# without the type check), SORT_OFF, PARSE_TRAILING, STRINGIFY_NOESC,
-# BOUNDS_OFF, SET_NOREPLACE.
+# Wine 12: upstream's three classes (JsonValue holding a JsonArray / JsonObject,
+# the members in upstream's PropertySet map); ours on top (Stringify, strict
+# Parse, TryParse, IStringable, IVector / IMap, iterators, views), so the probe
+# reaches the collection interfaces through GetArray / GetObject.
+# Mutants: json_value.c SG_MUTANT_NUMBER_TYPE (GetNumber without the type
+# check), PARSE_TRAILING, STRINGIFY_NOESC; json_array.c BOUNDS_OFF, ITER_NOCHECK,
+# JSON_VIEW, INSERT_APPEND, VEC_CLEAR_NOOP (2012/2057). Retired on Wine 12:
+# SORT_OFF, SET_NOREPLACE, MAP_REPLACED, MAP_REMOVE_NOOP (the members are
+# upstream's PropertySet map: it sorts, replaces and removes itself).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

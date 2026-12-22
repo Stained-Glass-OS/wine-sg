@@ -1,4 +1,6 @@
-/* Build msica-gate.sh's package: build.exe OUT.msi CA.dll */
+/* Build msica-gate.sh's package: build.exe OUT.msi CA.dll
+ * ThrowCA (type 1, run when THROW is set) and ThrowIgnoreCA (type 65 = 1 + msidbCustomActionTypeContinue,
+ * run when THROW_IGNORE is set) raise a C++ exception; MarkCA after them writes C:\ca-marker.txt. */
 #include <windows.h>
 #include <msi.h>
 #include <msiquery.h>
@@ -29,12 +31,14 @@ int main(int argc, char **argv)
         "CREATE TABLE `Binary` (`Name` CHAR(72) NOT NULL, `Data` OBJECT NOT NULL PRIMARY KEY `Name`)",
         "CREATE TABLE `CustomAction` (`Action` CHAR(72) NOT NULL, `Type` SHORT NOT NULL, `Source` CHAR(72), `Target` CHAR(255) PRIMARY KEY `Action`)",
         "INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('ThrowCA', 1, 'cadll', 'Throw')",
+        "INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('ThrowIgnoreCA', 65, 'cadll', 'Throw')",
         "INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES ('MarkCA', 1, 'cadll', 'Mark')",
         "CREATE TABLE `InstallExecuteSequence` (`Action` CHAR(72) NOT NULL, `Condition` CHAR(255), `Sequence` SHORT PRIMARY KEY `Action`)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('CostInitialize', '', 800)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('FileCost', '', 900)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('CostFinalize', '', 1000)",
-        "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('ThrowCA', '', 1100)",
+        "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('ThrowCA', 'THROW', 1100)",
+        "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('ThrowIgnoreCA', 'THROW_IGNORE', 1150)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('MarkCA', '', 1200)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('InstallValidate', '', 1400)",
         "INSERT INTO `InstallExecuteSequence` (`Action`, `Condition`, `Sequence`) VALUES ('InstallInitialize', '', 1500)",

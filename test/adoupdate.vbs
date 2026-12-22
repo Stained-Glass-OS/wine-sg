@@ -68,3 +68,14 @@ rs("Name") = "RO"
 rs.Update
 WScript.Echo "readonly_err=" & Hex(Err.Number) : Err.Clear
 WScript.Echo "after_readonly=" & table()
+' under a read-only lock nothing is added, changed or deleted: 3251 (adErrFeatureNotAvailable), as on Windows
+Set f = CreateObject("ADODB.Recordset")
+f.Fields.Append "A", 3
+f.Open
+f.AddNew
+WScript.Echo "ro_addnew=" & Hex(Err.Number) : Err.Clear
+f.Update
+WScript.Echo "ro_update=" & Hex(Err.Number) : Err.Clear
+f.Delete
+WScript.Echo "ro_delete=" & Hex(Err.Number) : Err.Clear
+WScript.Echo "ro_count=" & f.RecordCount

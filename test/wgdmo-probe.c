@@ -588,10 +588,11 @@ static void test_resampler_flow(void)
     EXPECT(IMediaObject_GetOutputSizeInfo(dmo, 0, &size, &align), S_OK);
     CHECKF(size == 8, "float output frame is 8 bytes (%lu)", size);
 
-    /* changing the input type drops the output type */
+    /* a new input type keeps the output type (Windows: upstream mf tests/transform.c test_audio_convert,
+     * "setting the input type does not set the output type to null") */
     init_audio(&in, &P_SUB_FLOAT, 3, 2, IN_RATE * 2, 32, 0);
     EXPECT(IMediaObject_SetInputType(dmo, 0, &in.mt, 0), S_OK);
-    check_current("GetOutputCurrentType after a new input type", 1, DMO_E_TYPE_NOT_SET, NULL);
+    check_current("GetOutputCurrentType after a new input type", 1, DMO_E_TYPE_NOT_SET, &outf.mt);
     mb_Release(&ib->iface);
 }
 

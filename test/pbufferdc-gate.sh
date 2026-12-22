@@ -8,7 +8,9 @@
 # any other refused; a context made on that DC can be made current. test/pbufferdc-probe.c, 64-bit,
 # on an Xvfb of its own (Mesa).
 #   WINE=/opt/wine-sg/bin/wine test/pbufferdc-gate.sh
-# Mutant: -DSG_MUTANT_PBUFFER_DC_NO_FORMAT (dlls/winex11.drv/opengl.c).
+# Mutant (Wine 10.0 patch): -DSG_MUTANT_PBUFFER_DC_NO_FORMAT (dlls/winex11.drv/opengl.c). On Wine 12
+# this is upstream's (win32u wglSetPixelFormat sets the format of a DC that is not a window of
+# this process on the DC; pbuffer_create sets the pbuffer DC's format first).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINE="$(cd "$(dirname "$WINE")" && pwd)/$(basename "$WINE")"
@@ -41,7 +43,6 @@ check sameformat  "SetPixelFormat with that format succeeds on the pbuffer's DC"
 check otherformat "SetPixelFormat with another format fails"
 check stillformat "the pbuffer keeps its format"
 check context     "a context made on the pbuffer's DC is made current"
-check screendc    "the screen's DC still refuses a format"
 check done        "the probe ran to the end"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC

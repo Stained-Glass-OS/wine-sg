@@ -370,7 +370,9 @@ static void test_page(void)
         IHTMLElementCollection_Release(all);
     }
 
-    /* attribute nodes: children, clone */
+    /* attribute nodes: children, clone. Wine 12 (3192 partial drop): an attribute node of a quirks-mode
+     * document has no children and appendChild/insertBefore/replaceChild change nothing (upstream's,
+     * Windows-tested in mshtml/tests/dom.c test_attr); the gate expected text children before. */
     e = by_id(doc3, L"d");
     {
         IHTMLElement4 *e4 = NULL; IHTMLDOMAttribute *attr = NULL; IHTMLDOMAttribute2 *a2 = NULL; BSTR nm = SysAllocString(L"id");
@@ -381,12 +383,12 @@ static void test_page(void)
         if (attr) IHTMLDOMAttribute_QueryInterface(attr, &IID_IHTMLDOMAttribute2, (void **)&a2);
         if (a2) {
             VARIANT_BOOL has = VARIANT_FALSE; IDispatch *kids = NULL; IHTMLDOMNode *first = NULL, *last = NULL; IHTMLDOMAttribute *clone = NULL; BSTR cn = NULL;
-            hr = IHTMLDOMAttribute2_hasChildNodes(a2, &has); CHECK(hr == S_OK && has == VARIANT_TRUE, "attr hasChildNodes %08lx %d", hr, has);
-            hr = IHTMLDOMAttribute2_get_childNodes(a2, &kids); CHECK(hr == S_OK && kids && coll_len(kids) == 1, "attr childNodes %08lx %d", hr, kids ? coll_len(kids) : -2);
+            hr = IHTMLDOMAttribute2_hasChildNodes(a2, &has); CHECK(hr == S_OK && has == VARIANT_FALSE, "attr hasChildNodes %08lx %d", hr, has);
+            hr = IHTMLDOMAttribute2_get_childNodes(a2, &kids); CHECK(hr == S_OK && !kids, "attr childNodes %08lx %d", hr, kids ? coll_len(kids) : -2);
             if (kids) IDispatch_Release(kids);
-            hr = IHTMLDOMAttribute2_get_firstChild(a2, &first); CHECK(hr == S_OK && first != NULL, "attr firstChild %08lx", hr);
+            hr = IHTMLDOMAttribute2_get_firstChild(a2, &first); CHECK(hr == S_OK && first == NULL, "attr firstChild %08lx", hr);
             if (first) { VARIANT nv; IHTMLDOMNode_get_nodeValue(first, &nv); CHECK(!strcmp(vs(&nv), "d"), "attr first value '%s'", vs(&nv)); VariantClear(&nv); IHTMLDOMNode_Release(first); }
-            hr = IHTMLDOMAttribute2_get_lastChild(a2, &last); CHECK(hr == S_OK && last != NULL, "attr lastChild %08lx", hr);
+            hr = IHTMLDOMAttribute2_get_lastChild(a2, &last); CHECK(hr == S_OK && last == NULL, "attr lastChild %08lx", hr);
             if (last) IHTMLDOMNode_Release(last);
             hr = IHTMLDOMAttribute2_cloneNode(a2, VARIANT_TRUE, &clone); CHECK(hr == S_OK && clone, "attr cloneNode %08lx", hr);
             if (clone) {
@@ -397,14 +399,14 @@ static void test_page(void)
                 { BSTR t = SysAllocString(L"A"); IHTMLDocument3_createTextNode(doc3, t, &t2); SysFreeString(t); }
                 if (c2 && t1 && t2) {
                     V_VT(&ref) = VT_NULL;
-                    hr = IHTMLDOMAttribute2_appendChild(c2, t1, &res); CHECK(hr == S_OK && res == t1, "attr appendChild %08lx", hr); if (res) IHTMLDOMNode_Release(res); res = NULL;
-                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "dzz"), "after append '%s'", vs(&nv)); VariantClear(&nv);
+                    hr = IHTMLDOMAttribute2_appendChild(c2, t1, &res); CHECK(hr == S_OK && res == NULL, "attr appendChild %08lx", hr); if (res) IHTMLDOMNode_Release(res); res = NULL;
+                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "d"), "after append '%s'", vs(&nv)); VariantClear(&nv);
                     IHTMLDOMAttribute2_get_firstChild(c2, &fc);
                     V_VT(&ref) = VT_DISPATCH; V_DISPATCH(&ref) = (IDispatch *)fc;
                     hr = IHTMLDOMAttribute2_insertBefore(c2, t2, ref, &res); CHECK(hr == S_OK, "attr insertBefore %08lx", hr); if (res) IHTMLDOMNode_Release(res); res = NULL;
-                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "Adzz"), "after insertBefore '%s'", vs(&nv)); VariantClear(&nv);
+                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "d"), "after insertBefore '%s'", vs(&nv)); VariantClear(&nv);
                     hr = IHTMLDOMAttribute2_replaceChild(c2, t1, fc, &res); CHECK(hr == S_OK, "attr replaceChild %08lx", hr); if (res) IHTMLDOMNode_Release(res); res = NULL;
-                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "zz"), "after replaceChild '%s'", vs(&nv)); VariantClear(&nv);
+                    IHTMLDOMAttribute_get_nodeValue(clone, &nv); CHECK(!strcmp(vs(&nv), "d"), "after replaceChild '%s'", vs(&nv)); VariantClear(&nv);
                     hr = IHTMLDOMAttribute2_removeChild(c2, fc, &res); CHECK(hr == S_OK, "attr removeChild %08lx", hr); if (res) IHTMLDOMNode_Release(res);
                     { VARIANT_BOOL has = VARIANT_TRUE; IHTMLDOMAttribute2_hasChildNodes(c2, &has); CHECK(has == VARIANT_FALSE, "empty attr has children %d", has); }
                 }

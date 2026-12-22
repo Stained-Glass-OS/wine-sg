@@ -14,7 +14,8 @@
 # DXVK, or when the host's Vulkan has no VK_EXT_headless_surface.
 #
 #   WINE=/opt/wine-sg/bin/wine test/headlessvk-gate.sh
-# Mutant (win32u, -DSG_MUTANT_NO_HEADLESS_SURFACE).
+# Mutant (win32u, -DSG_MUTANT_NO_HEADLESS_SURFACE; on Wine 12 the headless surface is upstream's and
+# the mutant is -DSG_MUTANT_VULKAN_DRIVER_INSIDE_INIT: with no shell the first vkCreateInstance hung).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

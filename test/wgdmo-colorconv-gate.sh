@@ -13,6 +13,9 @@
 # nothing), CC_STATUSID (GetInputStatus ignores the stream id), DMO_OUTCOMPLETE
 # (output types do not take the input's frame size); the shared DMO_* mutants
 # listed in test/wgdmo-resampler-gate.sh are caught here too.
+# Wine 12: the color converter DMO is dlls/colorcnv (color_converter.c, with
+# dlls/resampledmo/dmo_state.c). Retired: CC_NOFLUSH, CC_STATUSID (upstream 12's code).
+# DMO_OUTCOMPLETE, DMO_NOTSET (color_converter.c), DMO_FLAGS, DMO_FORMAT (dmo_state.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 COMPONENT=colorconv

@@ -22,6 +22,7 @@ DEFINE_GUID(PR_SVC_B, 0x22222222, 0x2222, 0x2222, 0x22, 0x22, 0x22, 0x22, 0x22, 
 
 #define SPERR_UNINITIALIZED         ((HRESULT)0x80045001)
 #define SPERR_ALREADY_INITIALIZED   ((HRESULT)0x80045002)
+#define SPERR_STREAM_CLOSED         ((HRESULT)0x80045038)
 #define SPERR_UNSUPPORTED_FORMAT    ((HRESULT)0x80045003)
 #define SPERR_FORMAT_NOT_SPECIFIED  ((HRESULT)0x8004500e)
 #define SPERR_NOT_FOUND             ((HRESULT)0x8004503a)
@@ -147,8 +148,10 @@ static void test_spstream_memory(void)
     CHECKF(hr == SPERR_UNINITIALIZED, "SpStream uninit: Commit (%#lx)", hr);
     hr = ISpStream_Stat(sp, &st, 0);
     CHECKF(hr == SPERR_UNINITIALIZED, "SpStream uninit: Stat (%#lx)", hr);
+    /* Wine 12: the SpStream semantics are upstream's, Windows-tested in sapi's tests/stream.c: Clone is
+     * E_NOTIMPL, a closed stream stays closed (SPERR_STREAM_CLOSED) and cannot be set up again */
     hr = ISpStream_Clone(sp, &clone);
-    CHECKF(hr == SPERR_UNINITIALIZED, "SpStream uninit: Clone (%#lx)", hr);
+    CHECKF(hr == E_NOTIMPL, "SpStream uninit: Clone is not implemented (%#lx)", hr);
     hr = ISpStream_GetFormat(sp, &fmt, &got);
     CHECKF(hr == SPERR_UNINITIALIZED, "SpStream uninit: GetFormat (%#lx)", hr);
     hr = ISpStream_GetBaseStream(sp, &base);
@@ -201,9 +204,10 @@ static void test_spstream_memory(void)
     hr = ISpStream_Stat(sp, &st, STATFLAG_NONAME);
     CHECKF(hr == S_OK && st.cbSize.QuadPart == 10 && st.type == STGTY_STREAM, "Stat: size 10, stream type");
 
+    clone = NULL;
     hr = ISpStream_Clone(sp, &clone);
-    CHECKF(hr == S_OK && clone, "Clone (%#lx)", hr);
-    if (hr == S_OK)
+    CHECKF(hr == E_NOTIMPL, "Clone is not implemented (%#lx)", hr);
+    if (hr == S_OK && clone)
     {
         hr = IStream_QueryInterface(clone, &IID_ISpStream, (void **)&sp2);
         CHECKF(hr == S_OK, "Clone: is an ISpStream with the same format");
@@ -244,12 +248,16 @@ static void test_spstream_memory(void)
     CHECKF(hr == S_OK, "Close (%#lx)", hr);
     CHECKF(refs((IUnknown *)mem) == 1, "Close: drops the reference on the base stream (%lu)", refs((IUnknown *)mem));
     hr = ISpStream_Read(sp, buf, 1, &n);
-    CHECKF(hr == SPERR_UNINITIALIZED, "after Close: Read is uninitialized (%#lx)", hr);
+    CHECKF(hr == SPERR_STREAM_CLOSED, "after Close: Read is SPERR_STREAM_CLOSED (%#lx)", hr);
     hr = ISpStream_Close(sp);
-    CHECKF(hr == SPERR_UNINITIALIZED, "after Close: Close again is uninitialized (%#lx)", hr);
-
+    CHECKF(hr == SPERR_STREAM_CLOSED, "after Close: Close again is SPERR_STREAM_CLOSED (%#lx)", hr);
     hr = ISpStream_SetBaseStream(sp, mem, &PR_SPDFID_Text, NULL);
-    CHECKF(hr == S_OK, "SetBaseStream: text format after Close (%#lx)", hr);
+    CHECKF(hr == SPERR_ALREADY_INITIALIZED, "after Close: SetBaseStream is already-initialized (%#lx)", hr);
+    ISpStream_Release(sp);
+
+    CoCreateInstance(&CLSID_SpStream, NULL, CLSCTX_INPROC_SERVER, &IID_ISpStream, (void **)&sp);
+    hr = ISpStream_SetBaseStream(sp, mem, &PR_SPDFID_Text, NULL);
+    CHECKF(hr == S_OK, "SetBaseStream: text format on a new stream object (%#lx)", hr);
     memset(&fmt, 0, sizeof(fmt)); got = (WAVEFORMATEX *)1;
     hr = ISpStream_GetFormat(sp, &fmt, &got);
     CHECKF(hr == S_OK && IsEqualGUID(&fmt, &PR_SPDFID_Text) && !got, "GetFormat: text format has no WAVEFORMATEX (%#lx)", hr);
@@ -259,6 +267,15 @@ static void test_spstream_memory(void)
 }
 
 /* ---- ISpStream over files ---------------------------------------------- */
+/* a closed SpStream stays closed (Wine 12, as Windows): the next file gets a new one */
+static ISpStream *renew(ISpStream *old)
+{
+    ISpStream *sp = NULL;
+    ISpStream_Release(old);
+    CoCreateInstance(&CLSID_SpStream, NULL, CLSCTX_INPROC_SERVER, &IID_ISpStream, (void **)&sp);
+    return sp;
+}
+
 static void test_bindtofile(void)
 {
     static const WAVEFORMATEX pcm16 = { WAVE_FORMAT_PCM, 1, 16000, 32000, 2, 16, 0 };
@@ -307,6 +324,7 @@ static void test_bindtofile(void)
     hr = ISpStream_Close(sp);
     CHECKF(hr == S_OK, "wave file: Close (%#lx)", hr);
     check_wav(L"a.wav", "created wave file", WAVE_FORMAT_PCM, 1, 16000, 16, 100);
+    sp = renew(sp);
 
     hr = ISpStream_BindToFile(sp, path(L"a.wav"), SPFM_CREATE, &PR_SPDFID_WaveFormatEx, &pcm16, 0);
     CHECKF(hr == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS), "BindToFile: SPFM_CREATE on an existing file (%#lx)", hr);
@@ -355,6 +373,7 @@ static void test_bindtofile(void)
         IStream_Release(base);
     }
     ISpStream_Close(sp);
+    sp = renew(sp);
 
     /* Read-write: append, header sizes follow. */
     hr = ISpStream_BindToFile(sp, path(L"a.wav"), SPFM_OPEN_READWRITE, NULL, NULL, 0);
@@ -375,6 +394,7 @@ static void test_bindtofile(void)
         CHECKF(hr == S_OK, "read-write: SetSize 30 (%#lx)", hr);
     }
     ISpStream_Close(sp);
+    sp = renew(sp);
     check_wav(L"a.wav", "after SetSize and Close", WAVE_FORMAT_PCM, 1, 16000, 16, 30);
 
     /* CREATE_ALWAYS truncates; a non-PCM format keeps its 18-byte fmt chunk. */
@@ -382,6 +402,7 @@ static void test_bindtofile(void)
     CHECKF(hr == S_OK, "BindToFile: SPFM_CREATE_ALWAYS over an existing file (%#lx)", hr);
     ISpStream_Write(sp, data, 7, &n);
     ISpStream_Close(sp);
+    sp = renew(sp);
     check_wav(L"a.wav", "mu-law file", WAVE_FORMAT_MULAW, 1, 8000, 8, 7);
 
     /* Raw text file: no header, the whole file is the data. */
@@ -397,6 +418,7 @@ static void test_bindtofile(void)
     ISpStream_Read(sp, buf, 50, &n);
     CHECKF(n == 11 && !memcmp(buf, "hello world", 11), "plain file: whole file is the data");
     ISpStream_Close(sp);
+    sp = renew(sp);
 
     hr = ISpStream_BindToFile(sp, path(L"n.txt"), SPFM_CREATE, &PR_SPDFID_Text, NULL, 0);
     CHECKF(hr == S_OK, "BindToFile: create a text stream (%#lx)", hr);
@@ -758,7 +780,7 @@ static void test_file_stream(void)
     hr = dcall(fs, L"Close", &r, NULL, 0);
     CHECKF(hr == S_OK, "FileStream: Close (%#lx)", hr);
     hr = dread(fs, &r, 4);
-    CHECKF(hr == (HRESULT)SPERR_UNINITIALIZED, "FileStream after Close: Read is uninitialized (%#lx)", hr);
+    CHECKF(hr == SPERR_STREAM_CLOSED, "FileStream after Close: Read is SPERR_STREAM_CLOSED (%#lx)", hr);
     check_wav(L"f1.wav", "FileStream default file", WAVE_FORMAT_PCM, 1, 22050, 16, 8);
     p = slurp(L"f1.wav", &size);
     CHECKF(p && size >= 52 && !memcmp(p + size - 8, payload, 8), "FileStream: payload is at the end of the file");

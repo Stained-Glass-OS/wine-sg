@@ -6,7 +6,8 @@
 #include <string.h>
 
 static const WCHAR *names[3] = { L"SHA3-256", L"SHA3-384", L"SHA3-512" };
-static const ULONG_PTR handles[3] = { 0x3a1, 0x3b1, 0x3c1 }, hmac_handles[3] = { 0x3d1, 0x3e1, 0x3f1 };
+/* the SDK's values (bcrypt.h): 0x3a1 is ChaCha20-Poly1305's, SHA3-256 is 0x3b1 ... HMAC-SHA3-512 0x401 (8940) */
+static const ULONG_PTR handles[3] = { 0x3b1, 0x3c1, 0x3d1 }, hmac_handles[3] = { 0x3e1, 0x3f1, 0x401 };
 static const int bits[3] = { 256, 384, 512 };
 
 static void put(const char *key, int n, const UCHAR *buf, ULONG len, NTSTATUS status)
@@ -61,6 +62,15 @@ int main(void)
         status = BCryptHash((BCRYPT_ALG_HANDLE)hmac_handles[i], (UCHAR *)"key", 3, (UCHAR *)"The quick brown fox", 19,
                             out, len);
         put("hmac_pseudo", bits[i], out, len, status);
+    }
+    /* 0x3a1 is ChaCha20-Poly1305's pseudo-handle, not a hash's */
+    {
+        WCHAR name[64] = {0};
+        ULONG got = 0;
+        status = BCryptGetProperty((BCRYPT_ALG_HANDLE)0x3a1, BCRYPT_ALGORITHM_NAME, (UCHAR *)name, sizeof(name), &got, 0);
+        printf("chacha_name=%s\n", status ? "error" : (wcscmp(name, L"CHACHA20_POLY1305") ? "other" : "CHACHA20_POLY1305"));
+        status = BCryptHash((BCRYPT_ALG_HANDLE)0x3a1, NULL, 0, (UCHAR *)"abc", 3, out, 32);
+        printf("chacha_hash=%s\n", status ? "refused" : "hashed");
     }
     printf("done=1\n");
     return 0;

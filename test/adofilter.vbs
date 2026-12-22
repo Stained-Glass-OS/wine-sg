@@ -94,6 +94,8 @@ rs.Close
 Set r2 = CreateObject("ADODB.Recordset")
 r2.Fields.Append "Name", 202, 20
 r2.Fields.Append "Due", 7
+' a fabricated recordset adds rows only under an updatable lock (read-only, the default: 3251), as on Windows
+r2.LockType = 3
 r2.Open
 r2.AddNew : r2("Name") = "a" : r2("Due") = DateSerial(2024, 1, 15) : r2.Update
 r2.AddNew : r2("Name") = "b" : r2("Due") = DateSerial(2024, 3, 2) : r2.Update

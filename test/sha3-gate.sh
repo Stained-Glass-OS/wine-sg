@@ -4,7 +4,8 @@
 # (LibreOffice's xmlsec CNG back end asks for them at start). Our own Keccak-f[1600] sponge from FIPS 202:
 # one-shot and incremental hashes, HMAC (the HMAC block is the sponge's rate), the SHA3 and HMAC-SHA3
 # pseudo-handles, and HashBlockLength. Expected values are Python hashlib's.
-#   WINE=/opt/wine-sg/bin/wine test/sha3-gate.sh   (mutant SG_MUTANT_SHA3_WRONG_RATE)
+# The pseudo-handles are the SDK's (8940): 0x3a1 is ChaCha20-Poly1305's, SHA-3's run 0x3b1..0x401.
+#   WINE=/opt/wine-sg/bin/wine test/sha3-gate.sh   (mutants SG_MUTANT_SHA3_WRONG_RATE, SG_MUTANT_SHA3_HANDLES_SHIFTED)
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -36,6 +37,8 @@ for n in (256, 384, 512):
     print('pseudo_%d=%s' % (n, hashlib.new(h, b'abc').hexdigest()))
     print('hmac_%d=%s' % (n, hmac.new(b'key', b'The quick brown fox', h).hexdigest()))
     print('hmac_pseudo_%d=%s' % (n, hmac.new(b'key', b'The quick brown fox', h).hexdigest()))
+print('chacha_name=CHACHA20_POLY1305')
+print('chacha_hash=refused')
 print('done=1')
 EOP
 mkdir -p "$WINEPREFIX"
