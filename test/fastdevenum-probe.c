@@ -40,9 +40,16 @@ static HRESULT WINAPI h_invoke(void *This, void *sender, void *args)
 static void *handler_vtbl[] = { h_qi, h_addref, h_release, h_invoke };
 
 /* the result of an operation that has finished */
+#ifndef E_ILLEGAL_METHOD_CALL
+#define E_ILLEGAL_METHOD_CALL ((HRESULT)0x8000000e)
+#endif
 static HRESULT result(void *op, void **out)
 {
-    HRESULT hr = CALL(op, 8, HRESULT, out);
+    /* the operation completes on its own thread (Windows; Wine 12): GetResults says E_ILLEGAL_METHOD_CALL
+     * until then */
+    HRESULT hr;
+    int i;
+    for (i = 0; i < 500 && (hr = CALL(op, 8, HRESULT, out)) == E_ILLEGAL_METHOD_CALL; i++) Sleep(10);
     CALL(op, 2, ULONG);
     return hr;
 }
@@ -148,11 +155,11 @@ int main(void)
         status = 99; CALL(watcher, 16, HRESULT, &status);
         CHECK(status == 0, "status before start %u", status);
         hr = CALL(watcher, 18, HRESULT);
-        CHECK(hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE), "Stop before Start %lx", hr);
+        CHECK(hr == E_ILLEGAL_METHOD_CALL, "Stop before Start %lx", hr);   /* Windows: E_ILLEGAL_METHOD_CALL (Wine's devices.c tests) */
         hr = CALL(watcher, 17, HRESULT);
         CHECK(hr == S_OK, "Start %lx", hr);
         hr = CALL(watcher, 17, HRESULT);
-        CHECK(hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE), "second Start %lx", hr);
+        CHECK(hr == E_ILLEGAL_METHOD_CALL, "second Start %lx", hr);
         reg = WaitForSingleObject(completed.event, 5000);
         CHECK(reg == WAIT_OBJECT_0, "EnumerationCompleted not raised");
         CHECK(added.count == (LONG)size, "Added %ld times, %u devices", added.count, size);
@@ -164,7 +171,7 @@ int main(void)
         status = 99; CALL(watcher, 16, HRESULT, &status);
         CHECK(status == 4, "status after stop %u", status);
         hr = CALL(watcher, 18, HRESULT);
-        CHECK(hr == HRESULT_FROM_WIN32(ERROR_INVALID_STATE), "second Stop %lx", hr);
+        CHECK(hr == E_ILLEGAL_METHOD_CALL, "second Stop %lx", hr);
         CALL(watcher, 2, ULONG);
     }
 

@@ -56,7 +56,10 @@ chk D_DEF "445" "d def"
 chk D_PIE "false,false" "d pie"
 chk O_CREATE_BAD "5007" "o create bad"
 chk O_CREATE_BAD2 "5007" "o create bad2"
-chk V_TYPEOF "date,unknown,unknown,unknown,unknown" "v typeof"
+# a 64 bit integer is a number in IE's (HTML mode) JavaScript on Wine 12 (upstream a81fc8893d, mshtml's tests
+# on Windows); 10 kept it a variant ("unknown")
+if [ "$(v NUM)" = 12 ]; then chk V_TYPEOF "date,number,unknown,unknown,unknown" "v typeof"
+else chk V_TYPEOF "date,unknown,unknown,unknown,unknown" "v typeof"; fi
 chk V_DATE_NUM "-1" "v date num"
 chk V_I8_NUM "12345678901" "v i8 num"
 chk V_I8_STR "12345678901" "v i8 str"

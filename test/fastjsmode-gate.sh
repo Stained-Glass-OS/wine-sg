@@ -32,16 +32,20 @@ v() { sed -n "s/^$1=//p" "$T/o" | head -1; }
 w() { sed -n "s/^$1 //p" "$T/o" | head -1; }
 grep -q "^DONE" "$T/o" || { fail "the probe did not finish"; head -30 "$T/o"; echo "RESULT: FAIL"; exit 1; }
 chk() { [ "$(v "$1")" = "$2" ] && pass "$3" || fail "$3: got '$(v "$1")'"; }
-chk E_ES5 "function,function,function" "engine ES5 HTML: typed arrays present"
-chk E_ES5_NOTYPED "undefined,undefined,undefined" "engine ES5 + NOTYPED: ArrayBuffer, Int8Array, DataView absent"
-chk E_ES6 "function,function,function" "engine ES6: typed arrays present"
-chk E_ES6_MATH "undefined,undefined" "engine ES6: no ES6 Math functions (IE11 has none)"
-chk E_NEXT_MATH "-4,-1,3,3,5,0,31,5.5,0,1" "engine ESNEXT: ES6 Math functions work"
+# Wine 12's version numbering (see the probe): the engine rows read the E12_ values, and the Wine-only
+# ESNEXT version (ES6 Math functions) is gone -- IE11 (0x104 now) has none, as the IE11 page row shows
+E=E; [ "$(v NUM)" = "undefined,undefined" ] && E=E12
+ce() { r=$1; shift; chk "${E}_$r" "$@"; }
+ce ES5 "function,function,function" "engine ES5 HTML: typed arrays present"
+ce ES5_NOTYPED "undefined,undefined,undefined" "engine ES5 + NOTYPED: ArrayBuffer, Int8Array, DataView absent"
+ce ES6 "function,function,function" "engine ES6: typed arrays present"
+ce ES6_MATH "undefined,undefined" "engine ES6: no ES6 Math functions (IE11 has none)"
+[ "$E" = E ] && chk E_NEXT_MATH "-4,-1,3,3,5,0,31,5.5,0,1" "engine ESNEXT: ES6 Math functions work"
 chk H9 "undefined,undefined,undefined,undefined,undefined,undefined" "IE9 document mode: no typed arrays"
 chk H10 "function,function,function,function,undefined,undefined" "IE10 document mode: typed arrays, no Math.trunc, no setPrototypeOf"
 chk H11 "function,function,function,function,undefined,function" "IE11 document mode: typed arrays, no Math.trunc, Object.setPrototypeOf"
-chk E_SETPROTO6 "function" "Object.setPrototypeOf in the ES6 mode"
-chk E_SETPROTO5 "undefined" "no Object.setPrototypeOf in the ES5 mode"
-chk E_SETPROTO_USE "true,1,true,true,thrown,thrown" "setPrototypeOf sets the prototype, returns the object, refuses undefined and a non-object prototype"
+ce SETPROTO6 "function" "Object.setPrototypeOf in the ES6 mode"
+ce SETPROTO5 "undefined" "no Object.setPrototypeOf in the ES5 mode"
+ce SETPROTO_USE "true,1,true,true,thrown,thrown" "setPrototypeOf sets the prototype, returns the object, refuses undefined and a non-object prototype"
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"
