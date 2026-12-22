@@ -1,16 +1,16 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# G-SHARED: D3DKMT synchronization objects (win32u, patch 3323): Create/Open/Destroy of mutex, semaphore, fence, CPU
-# notification and monitored fence objects, SignalSynchronizationObjectFromCpu and WaitForSynchronizationObjectFromCpu
-# (fence values, rewinds, semaphore limits, wait any/all, events), and a fence shared with another process by a global
-# handle, an inherited NT handle, a named NT handle, and together with a resource: the child waits for the parent's values
-# 1, 2, 3 in order and answers 10.
+# G-SHARED: D3DKMT synchronization objects as Windows has them (dlls/win32u/tests/d3dkmt.c runs on Windows; Wine 12's
+# win32u implements them, so set 3323 is dropped): creation of mutex, semaphore, fence, CPU notification and monitored
+# fence objects with Windows' validation; the CPU signals and waits for monitored fences only; a monitored fence shared
+# with another process by a global handle, an inherited NT handle, a named NT handle, and together with a resource and
+# its keyed mutex (one NT handle, as DXGI shares them): the child waits for the parent's values 1, 2, 3 in order and
+# answers 10.
 # Probe: test/g-shared-kmtsync-probe.c, 64-bit and 32-bit, under Xvfb.
 #
 #   WINE=/opt/wine-sg/bin/wine test/g-shared-kmtsync-gate.sh
 #   WINE_INCLUDE=<wine source include dir> when the installed headers lack ddk/d3dkmthk.h
-# Mutants (win32u d3dkmt.c): SG_MUTANT_KMT_SYNC_REWIND, SG_MUTANT_KMT_SYNC_NOLIMIT, SG_MUTANT_KMT_SYNC_ANYALL,
-# SG_MUTANT_KMT_SYNC_NOMERGE.
+# No mutant: upstream code (the gate shows the behaviour the dropped 3323 provided is there).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -28,6 +28,7 @@ cleanup() {
     [ -n "$XP" ] && kill "$XP" 2>/dev/null
     rm -f "/tmp/.X${DPY}-lock"
     WINEPREFIX="$T/prefix" "$WINESERVER" -k 2>/dev/null
+    sg_kill_prefix "$T/prefix" 2>/dev/null
     rm -rf "$T"
 }
 trap cleanup EXIT INT TERM

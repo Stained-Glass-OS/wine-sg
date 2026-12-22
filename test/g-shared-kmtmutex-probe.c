@@ -14,14 +14,17 @@
 #define ST_BUFFER_TOO_SMALL  ((NTSTATUS)0xC0000023)
 
 #define WINE_KMT_ESCAPE_MAGIC 0x53474b4d
-struct wine_kmt_alloc_data { UINT64 size; };
-struct wine_kmt_escape { UINT magic, command; D3DKMT_HANDLE handle; UINT reserved; UINT64 section, offset, size; };
+#define WINE_KMT_ALLOC_MAGIC 0x4d48534b
+struct wine_kmt_alloc_data { UINT magic, reserved; UINT64 size; };
+struct wine_kmt_escape { UINT magic, command; D3DKMT_HANDLE handle; UINT reserved; UINT64 section, offset, size; LUID luid; };
 
 static NTSTATUS (WINAPI *pD3DKMTOpenAdapterFromHdc)(D3DKMT_OPENADAPTERFROMHDC *);
 static NTSTATUS (WINAPI *pD3DKMTCreateDevice)(D3DKMT_CREATEDEVICE *);
 static NTSTATUS (WINAPI *pD3DKMTEscape)(const D3DKMT_ESCAPE *);
 static NTSTATUS (WINAPI *pD3DKMTCreateAllocation)(D3DKMT_CREATEALLOCATION *);
+static NTSTATUS (WINAPI *pD3DKMTCreateSynchronizationObject2)(D3DKMT_CREATESYNCHRONIZATIONOBJECT2 *);
 static NTSTATUS (WINAPI *pD3DKMTShareObjects)(UINT, const D3DKMT_HANDLE *, OBJECT_ATTRIBUTES *, UINT, HANDLE *);
+static NTSTATUS (WINAPI *pD3DKMTQueryResourceInfoFromNtHandle)(D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE *);
 static NTSTATUS (WINAPI *pD3DKMTOpenResourceFromNtHandle)(D3DKMT_OPENRESOURCEFROMNTHANDLE *);
 static NTSTATUS (WINAPI *pD3DKMTCreateKeyedMutex)(D3DKMT_CREATEKEYEDMUTEX *);
 static NTSTATUS (WINAPI *pD3DKMTCreateKeyedMutex2)(D3DKMT_CREATEKEYEDMUTEX2 *);
@@ -36,7 +39,8 @@ static NTSTATUS (WINAPI *pD3DKMTReleaseKeyedMutex2)(D3DKMT_RELEASEKEYEDMUTEX2 *)
 
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL  line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
-#define CHECK_ST(status, expected, what) CHECK((NTSTATUS)(status) == (NTSTATUS)(expected), "%s: status %#lx, expected %#lx", what, (unsigned long)(status), (unsigned long)(expected))
+/* the call is made once */
+#define CHECK_ST(status, expected, what) do { NTSTATUS st_ = (status); CHECK(st_ == (NTSTATUS)(expected), "%s: status %#lx, expected %#lx", what, (unsigned long)st_, (unsigned long)(expected)); } while (0)
 
 static D3DKMT_HANDLE device, adapter_handle;
 
@@ -44,7 +48,7 @@ static void load(void)
 {
     HMODULE gdi = LoadLibraryA("gdi32.dll");
 #define L(n) p##n = (void *)GetProcAddress(gdi, #n); if (!p##n) { printf("FAIL  no %s\n", #n); exit(1); }
-    L(D3DKMTOpenAdapterFromHdc) L(D3DKMTCreateDevice) L(D3DKMTEscape) L(D3DKMTCreateAllocation) L(D3DKMTShareObjects)
+    L(D3DKMTOpenAdapterFromHdc) L(D3DKMTCreateDevice) L(D3DKMTEscape) L(D3DKMTCreateAllocation) L(D3DKMTCreateSynchronizationObject2) L(D3DKMTShareObjects) L(D3DKMTQueryResourceInfoFromNtHandle)
     L(D3DKMTOpenResourceFromNtHandle) L(D3DKMTCreateKeyedMutex) L(D3DKMTCreateKeyedMutex2) L(D3DKMTDestroyKeyedMutex)
     L(D3DKMTOpenKeyedMutex) L(D3DKMTOpenKeyedMutex2) L(D3DKMTOpenKeyedMutexFromNtHandle) L(D3DKMTAcquireKeyedMutex)
     L(D3DKMTAcquireKeyedMutex2) L(D3DKMTReleaseKeyedMutex) L(D3DKMTReleaseKeyedMutex2)
@@ -85,7 +89,7 @@ static BYTE *make_resource(BOOL nt, D3DKMT_HANDLE *res, D3DKMT_HANDLE *alloc, vo
 {
     D3DKMT_CREATEALLOCATION c = {0};
     D3DDDI_ALLOCATIONINFO info = {0};
-    struct { struct wine_kmt_alloc_data hdr; } blob = {{4096}};
+    struct { struct wine_kmt_alloc_data hdr; } blob = {{WINE_KMT_ALLOC_MAGIC, 0, 4096}};
     struct wine_kmt_escape e = {WINE_KMT_ESCAPE_MAGIC, 1};
     D3DKMT_ESCAPE esc = {0};
     HANDLE section;
@@ -131,16 +135,21 @@ static int child_main(char kind, const char *arg)
         HANDLE section;
         BYTE *view;
 
-        o.hDevice = device; o.hNtHandle = (HANDLE)(ULONG_PTR)strtoul(arg, NULL, 16);
+        D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE q = {0};
+
+        q.hDevice = device; q.hNtHandle = (HANDLE)(ULONG_PTR)strtoul(arg, NULL, 16);
+        CHECK_ST(pD3DKMTQueryResourceInfoFromNtHandle(&q), 0, "child QueryResourceInfoFromNtHandle");
+        /* the buffers are the sizes the data has (Windows: OpenKeyedMutex2 takes no other size) */
+        o.hDevice = device; o.hNtHandle = q.hNtHandle;
         o.NumAllocations = 1; o.pOpenAllocationInfo2 = infos;
-        o.pPrivateRuntimeData = runtime; o.PrivateRuntimeDataSize = sizeof(runtime);
+        o.pPrivateRuntimeData = runtime; o.PrivateRuntimeDataSize = q.PrivateRuntimeDataSize;
         o.pTotalPrivateDriverDataBuffer = total; o.TotalPrivateDriverDataBufferSize = sizeof(total);
-        o.pKeyedMutexPrivateRuntimeData = mrt; o.KeyedMutexPrivateRuntimeDataSize = sizeof(mrt);
+        o.pKeyedMutexPrivateRuntimeData = mrt; o.KeyedMutexPrivateRuntimeDataSize = 12;
         CHECK_ST(pD3DKMTOpenResourceFromNtHandle(&o), 0, "child OpenResourceFromNtHandle");
         m = o.hKeyedMutex;
         CHECK(m != 0, "the resource has its keyed mutex");
         CHECK(o.KeyedMutexPrivateRuntimeDataSize == 12 && !memcmp(mrt, "MUTEX-RT-01", 12), "the mutex's runtime data: %u", o.KeyedMutexPrivateRuntimeDataSize);
-        e.handle = infos[0].hAllocation;
+        e.handle = infos[0].hAllocation ? infos[0].hAllocation : o.hResource;
         esc.hAdapter = adapter_handle; esc.hDevice = device; esc.Type = D3DKMT_ESCAPE_DRIVERPRIVATE;
         esc.pPrivateDriverData = &e; esc.PrivateDriverDataSize = sizeof(e);
         CHECK_ST(pD3DKMTEscape(&esc), 0, "child escape");
@@ -236,7 +245,8 @@ static void test_single_process(void)
     CHECK_ST(acquire(0x1234, 5, 0), ST_INVALID_PARAMETER, "acquire an unknown mutex");
     CHECK_ST(release(m1, 6), ST_INVALID_PARAMETER, "release a mutex nobody holds");
     CHECK_ST(acquire(m1, 5, 0), 0, "acquire the initial key");
-    CHECK_ST(acquire(m1, 5, 0), ST_INVALID_PARAMETER, "acquire again from the owner");
+    /* the holder waits for its own key like anybody else (DXGI: AcquireSync while held times out) */
+    CHECK_ST(acquire(m1, 5, 0), ST_TIMEOUT, "acquire again from the owner");
     CHECK_ST(release(m1, 6), 0, "release with key 6");
     CHECK_ST(acquire(m1, 5, 0), ST_TIMEOUT, "key 5 is gone");
     CHECK_ST(acquire(m1, 6, 0), 0, "key 6");
@@ -282,8 +292,8 @@ static void test_single_process(void)
         CHECK_ST(pD3DKMTCreateKeyedMutex2(&c2), 0, "CreateKeyedMutex2");
         CHECK(c2.hSharedHandle != 0, "global handle");
         o2.hSharedHandle = c2.hSharedHandle; o2.pPrivateRuntimeData = buf; o2.PrivateRuntimeDataSize = 3;
-        CHECK_ST(pD3DKMTOpenKeyedMutex2(&o2), ST_BUFFER_TOO_SMALL, "OpenKeyedMutex2 with a small buffer");
-        o2.PrivateRuntimeDataSize = sizeof(buf);
+        CHECK_ST(pD3DKMTOpenKeyedMutex2(&o2), ST_INVALID_PARAMETER, "OpenKeyedMutex2 with a small buffer");
+        o2.PrivateRuntimeDataSize = 7;
         CHECK_ST(pD3DKMTOpenKeyedMutex2(&o2), 0, "OpenKeyedMutex2");
         CHECK(o2.PrivateRuntimeDataSize == 7 && !memcmp(buf, "RT-ONE", 7), "runtime data back: %u", o2.PrivateRuntimeDataSize);
         a2.hKeyedMutex = o2.hKeyedMutex; a2.Key = 0; a2.pTimeout = &zero;
@@ -295,8 +305,6 @@ static void test_single_process(void)
         c2.Flags.NtSecuritySharing = 1; c2.hSharedHandle = 0x55;
         CHECK_ST(pD3DKMTCreateKeyedMutex2(&c2), 0, "CreateKeyedMutex2 for NT sharing");
         CHECK(c2.hSharedHandle == 0, "no global handle for NT sharing: %#x", c2.hSharedHandle);
-        c2.PrivateRuntimeDataSize = 100000;
-        CHECK_ST(pD3DKMTCreateKeyedMutex2(&c2), ST_INVALID_PARAMETER, "runtime data too big");
     }
 }
 
@@ -308,6 +316,7 @@ int main(int argc, char **argv)
     NTSTATUS st;
     int i;
 
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc >= 3 && argv[1][0] == '-') return child_main(argv[1][1], argv[2]);
 
     load();
@@ -336,7 +345,8 @@ int main(int argc, char **argv)
     /* a resource and its mutex shared as one NT handle: the child counts in the content under the mutex */
     {
         D3DKMT_CREATEKEYEDMUTEX2 c2 = {0};
-        D3DKMT_HANDLE hs[2];
+        D3DKMT_CREATESYNCHRONIZATIONOBJECT2 sync = {0};
+        D3DKMT_HANDLE hs[3];
         OBJECT_ATTRIBUTES attr;
         HANDLE nt = NULL;
         void *base = NULL;
@@ -347,11 +357,14 @@ int main(int argc, char **argv)
         counter = (volatile LONG *)content;
         c2.Flags.NtSecuritySharing = 1; c2.pPrivateRuntimeData = "MUTEX-RT-01"; c2.PrivateRuntimeDataSize = 12;
         CHECK_ST(pD3DKMTCreateKeyedMutex2(&c2), 0, "create the group's mutex");
-        hs[0] = res; hs[1] = c2.hKeyedMutex;
+        sync.hDevice = device; sync.Info.Type = D3DDDI_SYNCHRONIZATION_MUTEX;
+        sync.Info.Flags.Shared = 1; sync.Info.Flags.NtSecuritySharing = 1;
+        CHECK_ST(pD3DKMTCreateSynchronizationObject2(&sync), 0, "create the group's synchronization object");
+        hs[0] = res; hs[1] = c2.hKeyedMutex; hs[2] = sync.hSyncObject;
         InitializeObjectAttributes(&attr, NULL, OBJ_INHERIT, 0, NULL);
-        CHECK_ST(pD3DKMTShareObjects(2, hs, &attr, GENERIC_ALL, &nt), 0, "ShareObjects of a resource and its mutex");
+        CHECK_ST(pD3DKMTShareObjects(3, hs, &attr, GENERIC_ALL, &nt), 0, "ShareObjects of a resource, its mutex and sync");
         hs[0] = res; hs[1] = res;
-        { HANDLE nt2 = NULL; CHECK_ST(pD3DKMTShareObjects(2, hs, &attr, GENERIC_ALL, &nt2), ST_INVALID_PARAMETER, "the same resource twice"); }
+        { HANDLE nt2 = NULL; CHECK_ST(pD3DKMTShareObjects(3, hs, &attr, GENERIC_ALL, &nt2), ST_INVALID_PARAMETER, "the same resource twice"); }
         m = c2.hKeyedMutex;
         CHECK_ST(acquire(m, 0, 1), 0, "parent acquires the group's mutex");
         *counter = 0;

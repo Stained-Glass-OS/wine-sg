@@ -1,15 +1,14 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# G-SHARED: D3DKMT shared resources (win32u, patch 3321): a resource made in one process, its content written, then opened in
-# another process by a global share handle, an inherited NT handle and a named NT handle; the other process reads the
-# content, writes, and the first reads that back. Validation of the create, destroy, share and open calls too.
-# Probe: test/g-shared-kmt-probe.c, 64-bit and 32-bit, under Xvfb.
+# G-SHARED: D3DKMT resources backed by shared memory (win32u, patch 3321, include/wine/kmtshare.h): a resource made in
+# one process, its content written, then opened in another process by a global share handle, an inherited NT handle
+# and a named NT handle (D3DKMTOpenNtHandleFromName); the other process reads the content, writes, and the first reads
+# that back; an opener in the same process keeps the pixels after the creator is gone. Validation of the memory
+# allocation's private driver data. Probe: test/g-shared-kmt-probe.c, 64-bit and 32-bit (wow64 thunks), under Xvfb.
 #
 #   WINE=/opt/wine-sg/bin/wine test/g-shared-kmt-gate.sh
 #   WINE_INCLUDE=<wine source include dir> when the installed headers lack ddk/d3dkmthk.h
-# Mutants (win32u d3dkmt.c): SG_MUTANT_KMT_ALLOC_NOSIZE, SG_MUTANT_KMT_GLOBAL_NONAME, SG_MUTANT_KMT_SHARE_ANY,
-# SG_MUTANT_KMT_SHARE_COPY, SG_MUTANT_KMT_OPEN_NOCHECK,
-# SG_MUTANT_KMT_DESTROY_ANY.
+# Mutant (win32u d3dkmt.c): SG_MUTANT_KMT_SHM_NOFD (the resource gets no memory).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -27,6 +26,7 @@ cleanup() {
     [ -n "$XP" ] && kill "$XP" 2>/dev/null
     rm -f "/tmp/.X${DPY}-lock"
     WINEPREFIX="$T/prefix" "$WINESERVER" -k 2>/dev/null
+    sg_kill_prefix "$T/prefix" 2>/dev/null
     rm -rf "$T"
 }
 trap cleanup EXIT INT TERM

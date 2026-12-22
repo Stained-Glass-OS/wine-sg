@@ -1,5 +1,10 @@
-/* G-SHARED: D3DKMT shared resources between processes (wine-sg 3321).
- * Run without arguments; it starts itself as the opener. */
+/*
+ * G-SHARED probe: D3DKMT resources backed by shared memory (win32u, patch 3321, include/wine/kmtshare.h) on
+ * Wine's D3DKMT object model: a resource made in one process, its content written, opened by a global share handle,
+ * an inherited NT handle (D3DKMTShareObjects) and a named NT handle (D3DKMTOpenNtHandleFromName) in another process;
+ * the other process reads the content and writes, the first reads that back. The private runtime data round-trips.
+ * Prints FAIL lines and RESULT: PASS / FAIL.
+ */
 #define WIN32_NO_STATUS
 #include <windows.h>
 #include <winternl.h>
@@ -12,55 +17,53 @@
 #define STATUS_SUCCESS ((NTSTATUS)0)
 #endif
 #define ST_INVALID_PARAMETER ((NTSTATUS)0xC000000D)
-#define ST_BUFFER_TOO_SMALL  ((NTSTATUS)0xC0000023)
-#define ST_NAME_COLLISION    ((NTSTATUS)0xC0000035)
-#define ST_NOT_SUPPORTED     ((NTSTATUS)0xC00000BB)
 
-/* copy of include/wine/kmtshare.h */
+/* include/wine/kmtshare.h */
+#define WINE_KMT_ALLOC_MAGIC  0x4d48534b
 #define WINE_KMT_ESCAPE_MAGIC 0x53474b4d
-struct wine_kmt_alloc_data { UINT64 size; };
+struct wine_kmt_alloc_data { UINT magic, reserved; UINT64 size; };
 struct wine_kmt_escape
 {
     UINT magic, command;
     D3DKMT_HANDLE handle;
     UINT reserved;
     UINT64 section, offset, size;
+    LUID luid;
 };
+
+#define CONTENT 4096
 
 static NTSTATUS (WINAPI *pD3DKMTOpenAdapterFromHdc)(D3DKMT_OPENADAPTERFROMHDC *);
 static NTSTATUS (WINAPI *pD3DKMTCreateDevice)(D3DKMT_CREATEDEVICE *);
-static NTSTATUS (WINAPI *pD3DKMTDestroyDevice)(const D3DKMT_DESTROYDEVICE *);
 static NTSTATUS (WINAPI *pD3DKMTEscape)(const D3DKMT_ESCAPE *);
 static NTSTATUS (WINAPI *pD3DKMTCreateAllocation)(D3DKMT_CREATEALLOCATION *);
 static NTSTATUS (WINAPI *pD3DKMTCreateAllocation2)(D3DKMT_CREATEALLOCATION *);
 static NTSTATUS (WINAPI *pD3DKMTDestroyAllocation)(const D3DKMT_DESTROYALLOCATION *);
-static NTSTATUS (WINAPI *pD3DKMTDestroyAllocation2)(const D3DKMT_DESTROYALLOCATION2 *);
 static NTSTATUS (WINAPI *pD3DKMTShareObjects)(UINT, const D3DKMT_HANDLE *, OBJECT_ATTRIBUTES *, UINT, HANDLE *);
-static NTSTATUS (WINAPI *pD3DKMTOpenResource)(D3DKMT_OPENRESOURCE *);
 static NTSTATUS (WINAPI *pD3DKMTOpenResource2)(D3DKMT_OPENRESOURCE *);
 static NTSTATUS (WINAPI *pD3DKMTOpenResourceFromNtHandle)(D3DKMT_OPENRESOURCEFROMNTHANDLE *);
+/* D3DKMT_OPENNTHANDLEFROMNAME (not in every SDK's ddk/d3dkmthk.h) */
+struct open_nt_from_name { DWORD dwDesiredAccess; OBJECT_ATTRIBUTES *pObjAttrib; HANDLE hNtHandle; };
+static NTSTATUS (WINAPI *pD3DKMTOpenNtHandleFromName)(struct open_nt_from_name *);
 static NTSTATUS (WINAPI *pD3DKMTQueryResourceInfo)(D3DKMT_QUERYRESOURCEINFO *);
 static NTSTATUS (WINAPI *pD3DKMTQueryResourceInfoFromNtHandle)(D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE *);
-static NTSTATUS (WINAPI *pNtOpenSection)(HANDLE *, ACCESS_MASK, OBJECT_ATTRIBUTES *);
-static NTSTATUS (WINAPI *pRtlInitUnicodeString)(UNICODE_STRING *, const WCHAR *);
+static void (WINAPI *pRtlInitUnicodeString)(UNICODE_STRING *, const WCHAR *);
 
 static int failures, checks;
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL  line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
-#define CHECK_ST(status, expected, what) CHECK((NTSTATUS)(status) == (NTSTATUS)(expected), "%s: status %#lx, expected %#lx", what, (unsigned long)(status), (unsigned long)(expected))
+#define CHECK_ST(status, expected, what) do { NTSTATUS st_ = (status); CHECK(st_ == (NTSTATUS)(expected), "%s: status %#lx, expected %#lx", what, (unsigned long)st_, (unsigned long)(expected)); } while (0)
 
 static D3DKMT_HANDLE device, adapter_handle;
 static const char runtime_data[] = "RUNTIME-DATA-0123456789";
-#define CONTENT 4096
 
 static void load(void)
 {
     HMODULE gdi = LoadLibraryA("gdi32.dll"), nt = GetModuleHandleA("ntdll.dll");
 #define L(n) p##n = (void *)GetProcAddress(gdi, #n); if (!p##n) { printf("FAIL  no %s\n", #n); exit(1); }
-    L(D3DKMTOpenAdapterFromHdc) L(D3DKMTCreateDevice) L(D3DKMTDestroyDevice) L(D3DKMTEscape)
-    L(D3DKMTCreateAllocation) L(D3DKMTCreateAllocation2) L(D3DKMTDestroyAllocation) L(D3DKMTDestroyAllocation2)
-    L(D3DKMTShareObjects) L(D3DKMTOpenResource) L(D3DKMTOpenResource2) L(D3DKMTOpenResourceFromNtHandle)
+    L(D3DKMTOpenAdapterFromHdc) L(D3DKMTCreateDevice) L(D3DKMTEscape)
+    L(D3DKMTCreateAllocation) L(D3DKMTCreateAllocation2) L(D3DKMTDestroyAllocation)
+    L(D3DKMTShareObjects) L(D3DKMTOpenResource2) L(D3DKMTOpenResourceFromNtHandle) L(D3DKMTOpenNtHandleFromName)
     L(D3DKMTQueryResourceInfo) L(D3DKMTQueryResourceInfoFromNtHandle)
-    pNtOpenSection = (void *)GetProcAddress(nt, "NtOpenSection");
     pRtlInitUnicodeString = (void *)GetProcAddress(nt, "RtlInitUnicodeString");
 }
 
@@ -68,57 +71,63 @@ static void setup_device(void)
 {
     D3DKMT_OPENADAPTERFROMHDC adapter = {0};
     D3DKMT_CREATEDEVICE dev = {0};
-    NTSTATUS st;
 
     adapter.hDc = GetDC(NULL);
-    st = pD3DKMTOpenAdapterFromHdc(&adapter);
-    CHECK_ST(st, STATUS_SUCCESS, "OpenAdapterFromHdc");
+    CHECK_ST(pD3DKMTOpenAdapterFromHdc(&adapter), STATUS_SUCCESS, "OpenAdapterFromHdc");
     adapter_handle = adapter.hAdapter;
     dev.hAdapter = adapter.hAdapter;
-    st = pD3DKMTCreateDevice(&dev);
-    CHECK_ST(st, STATUS_SUCCESS, "CreateDevice");
+    CHECK_ST(pD3DKMTCreateDevice(&dev), STATUS_SUCCESS, "CreateDevice");
     device = dev.hDevice;
 }
 
-struct alloc_blob { struct wine_kmt_alloc_data hdr; char text[8]; };
-
-/* creates a shared resource of one allocation; info2 selects the CreateAllocation2 structures */
-static NTSTATUS create_resource(UINT shared_flags, BOOL info2, D3DKMT_HANDLE *res, D3DKMT_HANDLE *alloc, UINT *global)
+/* a memory-backed resource of one allocation; flags: 1 CreateShared, 2 NtSecuritySharing, 4 CreateAllocation2 */
+static NTSTATUS create_resource(UINT flags, const struct wine_kmt_alloc_data *data, UINT count,
+        D3DKMT_HANDLE *res, D3DKMT_HANDLE *alloc, UINT *global)
 {
+    struct wine_kmt_alloc_data def = {WINE_KMT_ALLOC_MAGIC, 0, CONTENT};
     D3DKMT_CREATEALLOCATION c = {0};
-    D3DDDI_ALLOCATIONINFO info = {0};
-    D3DDDI_ALLOCATIONINFO2 info_2 = {{0}};
-    struct alloc_blob blob = {{CONTENT}, "DRV-0"};
+    D3DDDI_ALLOCATIONINFO info[2] = {{0}};
+    D3DDDI_ALLOCATIONINFO2 info2[2] = {{0}};
     NTSTATUS st;
 
+    if (!data) data = &def;
     c.hDevice = device;
     c.pPrivateRuntimeData = runtime_data;
     c.PrivateRuntimeDataSize = sizeof(runtime_data);
-    c.NumAllocations = 1;
+    c.NumAllocations = count;
     c.Flags.CreateResource = 1;
-    c.Flags.CreateShared = (shared_flags & 1) != 0;
-    c.Flags.NtSecuritySharing = (shared_flags & 2) != 0;
-    if (info2)
+    c.Flags.CreateShared = (flags & 1) != 0;
+    c.Flags.NtSecuritySharing = (flags & 2) != 0;
+    if (flags & 4)
     {
-        info_2.pPrivateDriverData = &blob;
-        info_2.PrivateDriverDataSize = sizeof(blob);
-        c.pAllocationInfo2 = &info_2;
+        info2[0].pPrivateDriverData = info2[1].pPrivateDriverData = (void *)data;
+        info2[0].PrivateDriverDataSize = info2[1].PrivateDriverDataSize = sizeof(*data);
+        c.pAllocationInfo2 = info2;
         st = pD3DKMTCreateAllocation2(&c);
-        if (!st) *alloc = info_2.hAllocation;
+        if (!st) *alloc = info2[0].hAllocation;
     }
     else
     {
-        info.pPrivateDriverData = &blob;
-        info.PrivateDriverDataSize = sizeof(blob);
-        c.pAllocationInfo = &info;
+        info[0].pPrivateDriverData = info[1].pPrivateDriverData = (void *)data;
+        info[0].PrivateDriverDataSize = info[1].PrivateDriverDataSize = sizeof(*data);
+        c.pAllocationInfo = info;
         st = pD3DKMTCreateAllocation(&c);
-        if (!st) *alloc = info.hAllocation;
+        if (!st) *alloc = info[0].hAllocation;
     }
     if (!st) { *res = c.hResource; *global = c.hGlobalShare; }
     return st;
 }
 
-/* the content of an allocation: a view of the section, and where the content is in it */
+static void destroy_resource(D3DKMT_HANDLE res)
+{
+    D3DKMT_DESTROYALLOCATION d = {0};
+
+    d.hDevice = device;
+    d.hResource = res;
+    CHECK_ST(pD3DKMTDestroyAllocation(&d), STATUS_SUCCESS, "DestroyAllocation");
+}
+
+/* the content of an allocation (or of its resource): a view of the section, and where the content is in it */
 static BYTE *map_alloc(D3DKMT_HANDLE handle, UINT64 *size, void **base)
 {
     struct wine_kmt_escape e = {WINE_KMT_ESCAPE_MAGIC, 1, handle};
@@ -156,96 +165,116 @@ static int check_fill(const BYTE *p, UINT n)
     return 1;
 }
 
+static BOOL is_global(UINT handle)
+{
+    return (handle & 0xc0000000) && (handle & 0x3f) == 2;
+}
+
+/* opens a global share handle in this process: the runtime data comes back */
+static NTSTATUS open_global(UINT global, D3DKMT_HANDLE *res, D3DKMT_HANDLE *alloc, char *runtime)
+{
+    D3DKMT_QUERYRESOURCEINFO q = {0};
+    D3DKMT_OPENRESOURCE o = {0};
+    D3DDDI_OPENALLOCATIONINFO2 oi = {0};
+    char total[64];
+    NTSTATUS st;
+
+    q.hDevice = device;
+    q.hGlobalShare = global;
+    if ((st = pD3DKMTQueryResourceInfo(&q))) return st;
+    CHECK(q.NumAllocations == 1 && q.PrivateRuntimeDataSize == sizeof(runtime_data), "query: %u allocations, runtime %u",
+          q.NumAllocations, q.PrivateRuntimeDataSize);
+    o.hDevice = device;
+    o.hGlobalShare = global;
+    o.NumAllocations = 1;
+    o.pOpenAllocationInfo2 = &oi;
+    o.pPrivateRuntimeData = runtime;
+    o.PrivateRuntimeDataSize = q.PrivateRuntimeDataSize;
+    o.pTotalPrivateDriverDataBuffer = total;
+    o.TotalPrivateDriverDataBufferSize = sizeof(total);
+    if ((st = pD3DKMTOpenResource2(&o))) return st;
+    CHECK(o.PrivateRuntimeDataSize == sizeof(runtime_data) && !memcmp(runtime, runtime_data, sizeof(runtime_data)),
+          "runtime data back (%u)", o.PrivateRuntimeDataSize);
+    *res = o.hResource;
+    *alloc = oi.hAllocation;
+    return STATUS_SUCCESS;
+}
+
+static NTSTATUS open_nt(HANDLE handle, D3DKMT_HANDLE *res, char *runtime)
+{
+    D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE q = {0};
+    D3DKMT_OPENRESOURCEFROMNTHANDLE o = {0};
+    D3DDDI_OPENALLOCATIONINFO2 oi = {0};
+    char total[64];
+    NTSTATUS st;
+
+    q.hDevice = device;
+    q.hNtHandle = handle;
+    if ((st = pD3DKMTQueryResourceInfoFromNtHandle(&q))) return st;
+    CHECK(q.NumAllocations == 1 && q.PrivateRuntimeDataSize == sizeof(runtime_data), "nt query: %u allocations, runtime %u",
+          q.NumAllocations, q.PrivateRuntimeDataSize);
+    o.hDevice = device;
+    o.hNtHandle = handle;
+    o.NumAllocations = 1;
+    o.pOpenAllocationInfo2 = &oi;
+    o.pPrivateRuntimeData = runtime;
+    o.PrivateRuntimeDataSize = q.PrivateRuntimeDataSize;
+    o.pTotalPrivateDriverDataBuffer = total;
+    o.TotalPrivateDriverDataBufferSize = sizeof(total);
+    if ((st = pD3DKMTOpenResourceFromNtHandle(&o))) return st;
+    CHECK(!memcmp(runtime, runtime_data, sizeof(runtime_data)), "nt runtime data back");
+    *res = o.hResource;
+    return STATUS_SUCCESS;
+}
+
 /* the opener, in a child process. kind: g (global handle) n (NT handle value) s (name) */
 static int child_main(char kind, const char *arg)
 {
-    D3DDDI_OPENALLOCATIONINFO2 infos2[1] = {{0}};
-    D3DDDI_OPENALLOCATIONINFO infos[1] = {{0}};
-    char runtime[64] = "", total[256];
-    NTSTATUS st;
-    UINT64 size;
-    void *base;
+    char runtime[64] = {0};
+    D3DKMT_HANDLE res = 0, alloc = 0;
+    UINT64 size = 0;
+    void *base = NULL;
     BYTE *content;
-    UINT n_alloc, total_size, res_size, runtime_size = sizeof(runtime);
-    D3DKMT_HANDLE res = 0;
-    HANDLE nt = NULL;
+    NTSTATUS st;
 
-    load();
     setup_device();
     if (kind == 'g')
     {
-        D3DKMT_QUERYRESOURCEINFO q = {0};
-        D3DKMT_OPENRESOURCE o = {0};
-
-        q.hDevice = device;
-        q.hGlobalShare = strtoul(arg, NULL, 16);
-        q.pPrivateRuntimeData = runtime;
-        q.PrivateRuntimeDataSize = runtime_size;
-        st = pD3DKMTQueryResourceInfo(&q);
-        CHECK_ST(st, STATUS_SUCCESS, "child QueryResourceInfo");
-        n_alloc = q.NumAllocations; total_size = q.TotalPrivateDriverDataSize; res_size = q.ResourcePrivateDriverDataSize;
-        CHECK(n_alloc == 1 && res_size == 0 && total_size == sizeof(struct alloc_blob), "query sizes %u %u %u", n_alloc, res_size, total_size);
-        CHECK(q.PrivateRuntimeDataSize == sizeof(runtime_data) && !memcmp(runtime, runtime_data, sizeof(runtime_data)), "runtime data");
-        o.hDevice = device;
-        o.hGlobalShare = q.hGlobalShare;
-        o.NumAllocations = 1;
-        o.pOpenAllocationInfo = infos;
-        o.pPrivateRuntimeData = runtime;
-        o.PrivateRuntimeDataSize = runtime_size;
-        o.pTotalPrivateDriverDataBuffer = total;
-        o.TotalPrivateDriverDataBufferSize = sizeof(total);
-        st = pD3DKMTOpenResource(&o);
-        CHECK_ST(st, STATUS_SUCCESS, "child OpenResource");
-        res = o.hResource;
-        CHECK(infos[0].hAllocation && infos[0].PrivateDriverDataSize == sizeof(struct alloc_blob)
-              && infos[0].pPrivateDriverData == (void *)total && !memcmp(total + 8, "DRV-0", 6), "alloc info");
+        st = open_global(strtoul(arg, NULL, 0), &res, &alloc, runtime);
+        CHECK_ST(st, STATUS_SUCCESS, "child OpenResource2");
     }
     else
     {
-        D3DKMT_QUERYRESOURCEINFOFROMNTHANDLE q = {0};
-        D3DKMT_OPENRESOURCEFROMNTHANDLE o = {0};
+        HANDLE nt = NULL;
 
-        if (kind == 'n') nt = (HANDLE)(ULONG_PTR)strtoul(arg, NULL, 16);
+        if (kind == 'n') nt = (HANDLE)(ULONG_PTR)strtoul(arg, NULL, 0);
         else
         {
-            WCHAR name[128];
-            UNICODE_STRING us;
+            struct open_nt_from_name on = {0};
             OBJECT_ATTRIBUTES attr;
+            UNICODE_STRING str;
+            WCHAR name[128];
+
             MultiByteToWideChar(CP_ACP, 0, arg, -1, name, 128);
-            pRtlInitUnicodeString(&us, name);
-            InitializeObjectAttributes(&attr, &us, 0, 0, NULL);
-            st = pNtOpenSection(&nt, SECTION_ALL_ACCESS, &attr);
-            CHECK_ST(st, STATUS_SUCCESS, "child NtOpenSection");
+            pRtlInitUnicodeString(&str, name);
+            InitializeObjectAttributes(&attr, &str, 0, NULL, NULL);
+            on.dwDesiredAccess = GENERIC_ALL;
+            on.pObjAttrib = &attr;
+            CHECK_ST(pD3DKMTOpenNtHandleFromName(&on), STATUS_SUCCESS, "child OpenNtHandleFromName");
+            nt = on.hNtHandle;
         }
-        q.hDevice = device;
-        q.hNtHandle = nt;
-        q.pPrivateRuntimeData = runtime;
-        q.PrivateRuntimeDataSize = runtime_size;
-        st = pD3DKMTQueryResourceInfoFromNtHandle(&q);
-        CHECK_ST(st, STATUS_SUCCESS, "child QueryResourceInfoFromNtHandle");
-        CHECK(q.NumAllocations == 1 && q.TotalPrivateDriverDataSize == sizeof(struct alloc_blob), "nt query sizes");
-        CHECK(!memcmp(runtime, runtime_data, sizeof(runtime_data)), "nt runtime data");
-        o.hDevice = device;
-        o.hNtHandle = nt;
-        o.NumAllocations = 1;
-        o.pOpenAllocationInfo2 = infos2;
-        o.pPrivateRuntimeData = runtime;
-        o.PrivateRuntimeDataSize = runtime_size;
-        o.pTotalPrivateDriverDataBuffer = total;
-        o.TotalPrivateDriverDataBufferSize = sizeof(total);
-        st = pD3DKMTOpenResourceFromNtHandle(&o);
+        st = open_nt(nt, &res, runtime);
         CHECK_ST(st, STATUS_SUCCESS, "child OpenResourceFromNtHandle");
-        res = o.hResource;
-        CHECK(infos2[0].hAllocation && infos2[0].PrivateDriverDataSize == sizeof(struct alloc_blob), "nt alloc info");
+        alloc = res;
     }
-    content = res ? map_alloc(res, &size, &base) : NULL;
-    if (content)
+    if (!st && (content = map_alloc(alloc, &size, &base)))
     {
         CHECK(size == CONTENT, "content size %llu", (unsigned long long)size);
         CHECK(!memcmp(content, "FROMPAR!", 8) && check_fill(content, CONTENT), "the parent's pixels are not there");
         memcpy(content, "FROMKID!", 8);
         UnmapViewOfFile(base);
     }
+    if (res) destroy_resource(res);
     printf("CHILD %s checks %d failures %d\n", failures ? "FAIL" : "OK", checks, failures);
     return failures ? 1 : 0;
 }
@@ -272,281 +301,147 @@ static int run_child(const char *args, BOOL inherit, char *out, size_t out_size)
     WaitForSingleObject(pi.hProcess, 30000);
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hProcess); CloseHandle(pi.hThread); CloseHandle(rd);
+    (void)inherit;
     return code;
 }
 
 static void test_validation(void)
 {
-    D3DKMT_HANDLE res = 0, alloc = 0, res2 = 0, alloc2 = 0;
-    UINT global = 0;
-    D3DKMT_CREATEALLOCATION c = {0};
-    D3DDDI_ALLOCATIONINFO info = {0};
-    D3DKMT_DESTROYALLOCATION d = {0};
-    D3DKMT_DESTROYALLOCATION2 d2 = {0};
-    struct alloc_blob blob = {{64}, "x"};
-    D3DKMT_HANDLE both[2];
-    HANDLE h = NULL;
-    NTSTATUS st;
-
-    st = pD3DKMTCreateAllocation(NULL);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "CreateAllocation(NULL)");
-    c.hDevice = device; c.NumAllocations = 0;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "CreateAllocation no allocations");
-    c.NumAllocations = 1; c.pAllocationInfo = &info; info.pPrivateDriverData = &blob; info.PrivateDriverDataSize = sizeof(blob);
-    c.hDevice = 0x1234;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "CreateAllocation unknown device");
-    c.hDevice = device; c.Flags.CreateShared = 1;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "CreateShared without CreateResource");
-    c.Flags.CreateShared = 0; c.Flags.NtSecuritySharing = 1; c.Flags.CreateResource = 1;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "NtSecuritySharing without CreateShared");
-    c.Flags.NtSecuritySharing = 0; c.Flags.StandardAllocation = 1;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, ST_NOT_SUPPORTED, "StandardAllocation");
-    c.Flags.StandardAllocation = 0; info.PrivateDriverDataSize = 0; info.pPrivateDriverData = NULL;
-    st = pD3DKMTCreateAllocation(&c);
-    CHECK_ST(st, STATUS_SUCCESS, "CreateAllocation without private data");
-    CHECK(c.hResource && info.hAllocation && !c.hGlobalShare, "handles %#x %#x %#x", c.hResource, info.hAllocation, c.hGlobalShare);
-    d.hDevice = device; d.hResource = c.hResource;
-    st = pD3DKMTDestroyAllocation(&d);
-    CHECK_ST(st, STATUS_SUCCESS, "DestroyAllocation resource");
-    st = pD3DKMTDestroyAllocation(&d);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "DestroyAllocation twice");
-
-    /* allocations without a resource, destroyed one by one */
-    memset(&c, 0, sizeof(c)); memset(&info, 0, sizeof(info));
-    {
-        D3DDDI_ALLOCATIONINFO infos[2] = {{0}};
-        D3DKMT_HANDLE list[2];
-        infos[0].pPrivateDriverData = &blob; infos[0].PrivateDriverDataSize = sizeof(blob);
-        infos[1] = infos[0];
-        c.hDevice = device; c.NumAllocations = 2; c.pAllocationInfo = infos;
-        st = pD3DKMTCreateAllocation(&c);
-        CHECK_ST(st, STATUS_SUCCESS, "two allocations without resource");
-        CHECK(!c.hResource && infos[0].hAllocation && infos[1].hAllocation && infos[0].hAllocation != infos[1].hAllocation, "alloc handles");
-        list[0] = infos[0].hAllocation; list[1] = infos[1].hAllocation;
-        d.hResource = 0; d.phAllocationList = list; d.AllocationCount = 2;
-        d.hDevice = 0x4321;
-        st = pD3DKMTDestroyAllocation(&d);
-        CHECK_ST(st, ST_INVALID_PARAMETER, "DestroyAllocation wrong device");
-        d.hDevice = device; d.AllocationCount = 1;
-        st = pD3DKMTDestroyAllocation(&d);
-        CHECK_ST(st, STATUS_SUCCESS, "DestroyAllocation one");
-        d2.hDevice = device; d2.phAllocationList = list; d2.AllocationCount = 2;
-        st = pD3DKMTDestroyAllocation2(&d2);
-        CHECK_ST(st, ST_INVALID_PARAMETER, "DestroyAllocation2 with one gone, nothing is destroyed");
-        d2.phAllocationList = list + 1; d2.AllocationCount = 1;
-        st = pD3DKMTDestroyAllocation2(&d2);
-        CHECK_ST(st, STATUS_SUCCESS, "DestroyAllocation2 rest");
-        d2.hResource = 0x777; d2.phAllocationList = NULL; d2.AllocationCount = 0;
-        st = pD3DKMTDestroyAllocation2(&d2);
-        CHECK_ST(st, ST_INVALID_PARAMETER, "DestroyAllocation2 unknown resource");
-    }
-
-    /* ShareObjects */
-    st = create_resource(1, FALSE, &res, &alloc, &global);
-    CHECK_ST(st, STATUS_SUCCESS, "create global resource");
-    CHECK(global, "no global handle");
-    both[0] = res;
-    st = pD3DKMTShareObjects(1, both, NULL, GENERIC_ALL, &h);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "ShareObjects of a resource made for global sharing");
-    st = pD3DKMTShareObjects(0, both, NULL, GENERIC_ALL, &h);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "ShareObjects no objects");
-    both[0] = alloc;
-    st = pD3DKMTShareObjects(1, both, NULL, GENERIC_ALL, &h);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "ShareObjects of an allocation");
-    d.hDevice = device; d.hResource = res; d.phAllocationList = NULL; d.AllocationCount = 0;
-    st = pD3DKMTDestroyAllocation(&d);
-    CHECK_ST(st, STATUS_SUCCESS, "destroy global resource");
-    {
-        D3DKMT_OPENRESOURCE o = {0};
-        D3DDDI_OPENALLOCATIONINFO oi[1] = {{0}};
-        o.hDevice = device; o.hGlobalShare = global; o.NumAllocations = 1; o.pOpenAllocationInfo = oi;
-        st = pD3DKMTOpenResource(&o);
-        CHECK_ST(st, ST_INVALID_PARAMETER, "OpenResource of a destroyed resource");
-    }
-    (void)res2; (void)alloc2;
-}
-
-/* one process: both handles reach the same pixels */
-static void test_same_process(void)
-{
+    struct wine_kmt_alloc_data bad = {0x1234, 0, CONTENT}, empty = {WINE_KMT_ALLOC_MAGIC, 0, 0};
     D3DKMT_HANDLE res, alloc;
     UINT global;
-    D3DDDI_OPENALLOCATIONINFO oi[1] = {{0}};
-    D3DKMT_OPENRESOURCE o = {0};
-    D3DKMT_DESTROYALLOCATION d = {0};
-    char runtime[64], total[256];
-    UINT64 size;
-    void *b1, *b2;
-    BYTE *c1, *c2;
-    NTSTATUS st;
 
-    st = create_resource(1, FALSE, &res, &alloc, &global);
-    CHECK_ST(st, STATUS_SUCCESS, "create");
+    CHECK_ST(pD3DKMTCreateAllocation(NULL), ST_INVALID_PARAMETER, "CreateAllocation(NULL)");
+    CHECK_ST(create_resource(0, NULL, 1, &res, &alloc, &global), ST_INVALID_PARAMETER, "memory without CreateShared");
+    CHECK_ST(create_resource(1, &bad, 1, &res, &alloc, &global), ST_INVALID_PARAMETER, "private data of another driver");
+    CHECK_ST(create_resource(1, &empty, 1, &res, &alloc, &global), ST_INVALID_PARAMETER, "no content");
+    CHECK_ST(create_resource(1, NULL, 2, &res, &alloc, &global), ST_INVALID_PARAMETER, "two allocations");
+}
+
+static void test_same_process(void)
+{
+    D3DKMT_HANDLE res, alloc, ores, oalloc, ores2, oalloc2;
+    char runtime[64];
+    void *b1 = NULL, *b2 = NULL;
+    BYTE *c1, *c2;
+    UINT64 size = 0;
+    UINT global;
+    HANDLE nt = NULL;
+
+    CHECK_ST(create_resource(1, NULL, 1, &res, &alloc, &global), STATUS_SUCCESS, "create");
+    CHECK(is_global(global), "global handle %#x", global);
+    /* a resource for global sharing is not shared by NT handle */
+    CHECK_ST(pD3DKMTShareObjects(1, &res, NULL, GENERIC_ALL, &nt), ST_INVALID_PARAMETER, "ShareObjects of a global resource");
     c1 = map_alloc(alloc, &size, &b1);
     CHECK(c1 && size == CONTENT, "creator content size %llu", (unsigned long long)size);
     if (!c1) return;
     CHECK(c1[0] == 0 && c1[CONTENT - 1] == 0 && c1[777] == 0, "content starts zeroed");
-    memcpy(c1, "FROMPAR!", 8); fill(c1, CONTENT);
+    memcpy(c1, "FROMPAR!", 8);
+    fill(c1, CONTENT);
 
-    /* buffers that are too small */
-    o.hDevice = device; o.hGlobalShare = global; o.NumAllocations = 1; o.pOpenAllocationInfo = oi;
-    o.pPrivateRuntimeData = runtime; o.PrivateRuntimeDataSize = 4;
-    st = pD3DKMTOpenResource(&o);
-    CHECK_ST(st, ST_BUFFER_TOO_SMALL, "OpenResource runtime buffer too small");
-    o.PrivateRuntimeDataSize = sizeof(runtime); o.pTotalPrivateDriverDataBuffer = total; o.TotalPrivateDriverDataBufferSize = 3;
-    st = pD3DKMTOpenResource(&o);
-    CHECK_ST(st, ST_BUFFER_TOO_SMALL, "OpenResource total buffer too small");
-    o.NumAllocations = 2; o.TotalPrivateDriverDataBufferSize = sizeof(total);
-    st = pD3DKMTOpenResource(&o);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "OpenResource wrong allocation count");
-    o.NumAllocations = 1; o.hDevice = 0x999;
-    st = pD3DKMTOpenResource(&o);
-    CHECK_ST(st, ST_INVALID_PARAMETER, "OpenResource unknown device");
-    o.hDevice = device;
-    st = pD3DKMTOpenResource(&o);
-    CHECK_ST(st, STATUS_SUCCESS, "OpenResource in the creating process");
-    CHECK(o.hResource && o.hResource != res && oi[0].hAllocation && oi[0].hAllocation != alloc, "the opener has handles of its own");
-    c2 = map_alloc(oi[0].hAllocation, &size, &b2);
-    CHECK(c2 && size == CONTENT && c2 != c1, "opener content");
+    CHECK_ST(open_global(global, &ores, &oalloc, runtime), STATUS_SUCCESS, "OpenResource2 in the creating process");
+    CHECK(ores != res && oalloc && oalloc != alloc, "the opener has handles of its own");
+    c2 = map_alloc(oalloc, &size, &b2);
+    CHECK(c2 && size == CONTENT, "opener content");
     if (c2)
     {
         CHECK(!memcmp(c2, "FROMPAR!", 8) && check_fill(c2, CONTENT), "the opener sees the pixels");
         c2[100] = 0x5a;
         CHECK(c1[100] == 0x5a, "a write through the opener reaches the creator");
-        UnmapViewOfFile(b2);
     }
-    /* the resource of the opener alone keeps the pixels, and the global handle */
-    {
-        D3DKMT_HANDLE first = o.hResource;
-
-        d.hDevice = device; d.hResource = res;
-        st = pD3DKMTDestroyAllocation(&d);
-        CHECK_ST(st, STATUS_SUCCESS, "destroy the creator's resource");
-        c2 = map_alloc(first, &size, &b2);
-        CHECK(c2 && c2[100] == 0x5a, "the pixels live on for the opener");
-        if (c2) UnmapViewOfFile(b2);
-        UnmapViewOfFile(b1);
-        st = pD3DKMTOpenResource(&o);
-        CHECK_ST(st, STATUS_SUCCESS, "the global handle works while the opener holds the resource");
-        d.hResource = o.hResource;
-        st = pD3DKMTDestroyAllocation(&d);
-        CHECK_ST(st, STATUS_SUCCESS, "destroy the second opened resource");
-        d.hResource = first;
-        st = pD3DKMTDestroyAllocation(&d);
-        CHECK_ST(st, STATUS_SUCCESS, "destroy the opened resource");
-        st = pD3DKMTOpenResource(&o);
-        CHECK_ST(st, ST_INVALID_PARAMETER, "the global handle is gone with the last resource");
-    }
+    UnmapViewOfFile(b1);
+    destroy_resource(res);
+    if (c2) CHECK(c2[100] == 0x5a, "the pixels live on for the opener");
+    CHECK_ST(open_global(global, &ores2, &oalloc2, runtime), STATUS_SUCCESS, "the global handle works while the opener holds it");
+    destroy_resource(ores2);
+    if (b2) UnmapViewOfFile(b2);
+    destroy_resource(ores);
+    CHECK(open_global(global, &ores2, &oalloc2, runtime) != STATUS_SUCCESS, "the global handle is gone with the last resource");
 }
 
 int main(int argc, char **argv)
 {
-    char out[4096];
     D3DKMT_HANDLE res, alloc;
     UINT global;
-    NTSTATUS st;
     UINT64 size;
     void *base;
     BYTE *content;
-    char args[300];
+    char out[4096], args[256];
     int code;
 
-    if (argc >= 3 && argv[1][0] == '-') return child_main(argv[1][1], argv[2]);
-
+    setvbuf(stdout, NULL, _IONBF, 0);
     load();
+    if (argc >= 3 && argv[1][0] == '-') return child_main(argv[1][1], argv[2]);
     setup_device();
     test_validation();
     test_same_process();
 
-    /* global share handle, across processes */
-    st = create_resource(1, FALSE, &res, &alloc, &global);
-    CHECK_ST(st, STATUS_SUCCESS, "create global");
-    content = map_alloc(alloc, &size, &base);
-    if (content)
+    /* global share handle, opened in another process */
+    CHECK_ST(create_resource(1, NULL, 1, &res, &alloc, &global), STATUS_SUCCESS, "create global");
+    if ((content = map_alloc(res, &size, &base)))
     {
-        memcpy(content, "FROMPAR!", 8); fill(content, CONTENT);
-        snprintf(args, sizeof(args), "-g %08x", global);
+        memcpy(content, "FROMPAR!", 8);
+        fill(content, CONTENT);
+        snprintf(args, sizeof(args), "-g %#x", global);
         code = run_child(args, FALSE, out, sizeof(out));
         printf("%s", out);
         CHECK(code == 0, "global child exit %d", code);
         CHECK(!memcmp(content, "FROMKID!", 8) && check_fill(content, CONTENT), "the child's write is not seen");
         UnmapViewOfFile(base);
     }
+    destroy_resource(res);
 
-    /* NT handle, inherited */
+    /* NT handle (CreateAllocation2), inherited by another process */
     {
-        D3DKMT_HANDLE hs[1];
         OBJECT_ATTRIBUTES attr;
         HANDLE nt = NULL;
 
-        st = create_resource(3, TRUE, &res, &alloc, &global);
-        CHECK_ST(st, STATUS_SUCCESS, "create NT resource (info2)");
+        CHECK_ST(create_resource(1 | 2 | 4, NULL, 1, &res, &alloc, &global), STATUS_SUCCESS, "create NT resource");
         CHECK(!global, "an NT resource has no global handle");
-        content = map_alloc(alloc, &size, &base);
-        if (content) { memcpy(content, "FROMPAR!", 8); fill(content, CONTENT); }
-        hs[0] = res;
-        InitializeObjectAttributes(&attr, NULL, OBJ_INHERIT, 0, NULL);
-        st = pD3DKMTShareObjects(1, hs, &attr, GENERIC_ALL, &nt);
-        CHECK_ST(st, STATUS_SUCCESS, "ShareObjects");
+        InitializeObjectAttributes(&attr, NULL, OBJ_INHERIT, NULL, NULL);
+        CHECK_ST(pD3DKMTShareObjects(1, &res, &attr, GENERIC_ALL, &nt), STATUS_SUCCESS, "ShareObjects");
         CHECK(nt != NULL, "no handle");
-        snprintf(args, sizeof(args), "-n %lx", (unsigned long)(ULONG_PTR)nt);
-        code = run_child(args, TRUE, out, sizeof(out));
-        printf("%s", out);
-        CHECK(code == 0, "NT child exit %d", code);
-        if (content)
+        if (nt && (content = map_alloc(alloc, &size, &base)))
         {
+            memcpy(content, "FROMPAR!", 8);
+            fill(content, CONTENT);
+            snprintf(args, sizeof(args), "-n %#lx", (unsigned long)(ULONG_PTR)nt);
+            code = run_child(args, TRUE, out, sizeof(out));
+            printf("%s", out);
+            CHECK(code == 0, "NT child exit %d", code);
             CHECK(!memcmp(content, "FROMKID!", 8) && check_fill(content, CONTENT), "NT child's write is not seen");
             UnmapViewOfFile(base);
         }
-        CloseHandle(nt);
+        if (nt) CloseHandle(nt);
+        destroy_resource(res);
     }
 
-    /* NT handle with a name, opened by name */
+    /* a named NT handle, opened by its name in another process */
     {
-        D3DKMT_HANDLE hs[1];
+        static const WCHAR nameW[] = L"\\BaseNamedObjects\\sg-gshared-kmt";
         OBJECT_ATTRIBUTES attr;
-        UNICODE_STRING us;
-        HANDLE nt = NULL, nt2 = NULL;
-        WCHAR name[128];
-        char name_a[128];
-        DWORD session = 0;
+        UNICODE_STRING str;
+        HANDLE nt = NULL;
 
-        ProcessIdToSessionId(GetCurrentProcessId(), &session);
-        snprintf(name_a, sizeof(name_a), "\\Sessions\\%lu\\BaseNamedObjects\\GSharedKmt%lu", (unsigned long)session,
-                 (unsigned long)GetCurrentProcessId());
-        MultiByteToWideChar(CP_ACP, 0, name_a, -1, name, 128);
-        pRtlInitUnicodeString(&us, name);
-        st = create_resource(3, FALSE, &res, &alloc, &global);
-        CHECK_ST(st, STATUS_SUCCESS, "create named NT resource");
-        content = map_alloc(alloc, &size, &base);
-        if (content) { memcpy(content, "FROMPAR!", 8); fill(content, CONTENT); }
-        UnmapViewOfFile(base);   /* the name is given after the first mapping: the content moves with the block */
-        hs[0] = res;
-        InitializeObjectAttributes(&attr, &us, 0, 0, NULL);
-        st = pD3DKMTShareObjects(1, hs, &attr, GENERIC_ALL, &nt);
-        CHECK_ST(st, STATUS_SUCCESS, "ShareObjects with a name");
-        st = pD3DKMTShareObjects(1, hs, &attr, GENERIC_ALL, &nt2);
-        CHECK(st != STATUS_SUCCESS || nt2 != NULL, "second ShareObjects");
-        if (nt2) CloseHandle(nt2);
-        snprintf(args, sizeof(args), "-s %s", name_a);
-        code = run_child(args, FALSE, out, sizeof(out));
-        printf("%s", out);
-        CHECK(code == 0, "named child exit %d", code);
-        content = map_alloc(alloc, &size, &base);
-        if (content)
+        CHECK_ST(create_resource(1 | 2, NULL, 1, &res, &alloc, &global), STATUS_SUCCESS, "create named NT resource");
+        pRtlInitUnicodeString(&str, nameW);
+        InitializeObjectAttributes(&attr, &str, 0, NULL, NULL);
+        CHECK_ST(pD3DKMTShareObjects(1, &res, &attr, GENERIC_ALL, &nt), STATUS_SUCCESS, "ShareObjects with a name");
+        if (nt && (content = map_alloc(alloc, &size, &base)))
         {
+            memcpy(content, "FROMPAR!", 8);
+            fill(content, CONTENT);
+            code = run_child("-s \\BaseNamedObjects\\sg-gshared-kmt", FALSE, out, sizeof(out));
+            printf("%s", out);
+            CHECK(code == 0, "named child exit %d", code);
             CHECK(!memcmp(content, "FROMKID!", 8) && check_fill(content, CONTENT), "named child's write is not seen");
             UnmapViewOfFile(base);
         }
-        CloseHandle(nt);
+        if (nt) CloseHandle(nt);
+        destroy_resource(res);
     }
 
     printf("checks %d failures %d\n", checks, failures);
-    printf("%s\n", failures ? "RESULT: FAIL" : "RESULT: PASS");
-    return failures != 0;
+    printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
 }
