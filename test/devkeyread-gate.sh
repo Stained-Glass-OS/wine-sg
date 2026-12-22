@@ -28,7 +28,9 @@ i=0; while [ ! -s "$T/display" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i + 1)); d
 export DISPLAY=":$(cat "$T/display")"
 timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1; "$WINESERVER" -w
 cp "$T/devkeyread-probe.exe" "$WINEPREFIX/drive_c/"
-out=$(cd "$WINEPREFIX/drive_c" && timeout 60 "$WINE" 'C:\devkeyread-probe.exe' 2>/dev/null | tr -d '\r')
+n=$(cd "$WINEPREFIX/drive_c" && timeout 60 "$WINE" 'C:\devkeyread-probe.exe' count 2>/dev/null | tr -d '\r')
+"$WINESERVER" -w
+out=$(cd "$WINEPREFIX/drive_c" && timeout 60 "$WINE" 'C:\devkeyread-probe.exe' "${n:-0}" 2>/dev/null | tr -d '\r')
 printf "      %s\n" "$out"
 case "$out" in
 devkey=ok*) echo "PASS  every present device's properties read where the Enum key is read-only"; echo "RESULT: PASS"; exit 0 ;;

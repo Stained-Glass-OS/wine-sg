@@ -9,8 +9,10 @@
 #include <devpkey.h>
 #include <aclapi.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
-int main(void)
+int main(int argc, char **argv)
 {
     HDEVINFO set;
     SP_DEVINFO_DATA dev = { sizeof(dev) };
@@ -19,6 +21,20 @@ int main(void)
     PACL acl = NULL;
     DWORD i, err = 0, n = 0, type;
     int found = 0, bad = 0;
+
+    DWORD before = argc > 1 ? strtoul(argv[1], NULL, 10) : 0;
+
+    /* "count": the devices listed before the lock, in a process of its own (cfgmgr32 keeps the roots it
+     * opened: a count in this process would open them before the lock). None listed after the lock where
+     * there were some is the lock's doing (cfgmgr32 opening the Enum root for writing), not a prefix
+     * without devices (winestack1 2026-12-22) */
+    if (argc > 1 && !strcmp(argv[1], "count"))
+    {
+        set = SetupDiGetClassDevsW(NULL, NULL, NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
+        while (SetupDiEnumDeviceInfo(set, before, &dev)) before++;
+        printf("%lu\n", before);
+        return 0;
+    }
 
     if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"System\\CurrentControlSet\\Enum", 0,
                       WRITE_DAC | READ_CONTROL, &root)) { printf("devkey=noenum\n"); return 1; }
@@ -50,6 +66,7 @@ int main(void)
             && GetLastError() == ERROR_INVALID_HANDLE) { bad++; err = ERROR_INVALID_HANDLE; continue; }
         n++;
     }
+    if (!found && before) { printf("devkey=denied 0 (no device listed where %lu were before the lock)\n", before); return 1; }
     if (!found) { printf("devkey=nodevice\n"); return 1; }
     if (bad || !n) { printf("devkey=denied %lu (%d unreadable, %lu read)\n", err, bad, n); return 1; }
     printf("devkey=ok %lu\n", n);

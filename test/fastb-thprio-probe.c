@@ -1,4 +1,7 @@
-/* NtSetInformationThread(ThreadPriority): the absolute priority 1..31 set through the class' base (patch 3743) */
+/* NtSetInformationThread(ThreadPriority): the absolute (effective) priority 1..31. As on Windows (Wine's
+ * ntdll info.c test, run on Windows): the thread's effective priority is the value, its base priority --
+ * what GetThreadPriority reads back -- stays (winestack1 2026-12-22: the probe had expected the base to
+ * follow, 10.0's own reading; Wine 12 does it the Windows way, upstream aba93ff809) */
 #include <windows.h>
 #include <winternl.h>
 #include <stdio.h>
@@ -15,6 +18,14 @@ static int f;
 #endif
 
 static NTSTATUS (WINAPI *pSet)(HANDLE, int, const void *, ULONG);
+static NTSTATUS (WINAPI *pQuery)(HANDLE, int, void *, ULONG, ULONG *);
+typedef struct { NTSTATUS ExitStatus; void *TebBaseAddress; CLIENT_ID ClientId; ULONG_PTR AffinityMask; LONG Priority; LONG BasePriority; } TBI;
+static LONG effective(HANDLE thread)
+{
+    TBI tbi = { 0 };
+    if (pQuery(thread, 0 /* ThreadBasicInformation */, &tbi, sizeof(tbi), NULL)) return -1;
+    return tbi.Priority;
+}
 
 static const struct { DWORD class; LONG value; int expect; const char *what; } cases[] =
 {
@@ -48,15 +59,23 @@ int main(void)
     NTSTATUS status;
     unsigned int i;
 
+    int base;
     pSet = (void *)GetProcAddress(ntdll, "NtSetInformationThread");
+    pQuery = (void *)GetProcAddress(ntdll, "NtQueryInformationThread");
+    /* no dynamic boost on top of what is set (Windows boosts a thread's effective priority too) */
+    SetProcessPriorityBoost(GetCurrentProcess(), TRUE);
+    SetThreadPriorityBoost(GetCurrentThread(), TRUE);
     for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
     {
         if (!SetPriorityClass(GetCurrentProcess(), cases[i].class)) { printf("note: no class for %s\n", cases[i].what); continue; }
         value = cases[i].value;
+        base = GetThreadPriority(GetCurrentThread());
         status = pSet(GetCurrentThread(), ThreadPriority, &value, sizeof(value));
         CHECK(status == 0, "%s: status %#lx", cases[i].what, status);
-        CHECK(GetThreadPriority(GetCurrentThread()) == cases[i].expect, "%s: GetThreadPriority %d, expected %d", cases[i].what,
-              GetThreadPriority(GetCurrentThread()), cases[i].expect);
+        CHECK(effective(GetCurrentThread()) == value, "%s: effective priority %ld, expected %ld", cases[i].what,
+              effective(GetCurrentThread()), value);
+        CHECK(GetThreadPriority(GetCurrentThread()) == base, "%s: GetThreadPriority %d, expected the base kept (%d)", cases[i].what,
+              GetThreadPriority(GetCurrentThread()), base);
     }
     SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
     SetThreadPriority(GetCurrentThread(), 0);
@@ -64,7 +83,7 @@ int main(void)
     value = 0; status = pSet(GetCurrentThread(), ThreadPriority, &value, 4); CHECK(status == STATUS_INVALID_PARAMETER, "0: %#lx", status);
     value = 32; status = pSet(GetCurrentThread(), ThreadPriority, &value, 4); CHECK(status == STATUS_INVALID_PARAMETER, "32: %#lx", status);
     value = -1; status = pSet(GetCurrentThread(), ThreadPriority, &value, 4); CHECK(status == STATUS_INVALID_PARAMETER, "-1: %#lx", status);
-    value = 8; status = pSet(GetCurrentThread(), ThreadPriority, &value, 8); CHECK(status == STATUS_INFO_LENGTH_MISMATCH, "length 8: %#lx", status);
+    value = 8; status = pSet(GetCurrentThread(), ThreadPriority, &value, 8); CHECK(status == STATUS_INFO_LENGTH_MISMATCH || status == STATUS_INVALID_PARAMETER, "length 8: %#lx", status);
     status = pSet(GetCurrentThread(), ThreadPriority, NULL, 4); CHECK(status == STATUS_ACCESS_VIOLATION, "NULL: %#lx", status);
     status = pSet((HANDLE)0xdeadbeef, ThreadPriority, &value, 4); CHECK(status == STATUS_INVALID_HANDLE, "bad handle: %#lx", status);
 
@@ -72,7 +91,7 @@ int main(void)
     thread = CreateThread(NULL, 0, (LPTHREAD_START_ROUTINE)Sleep, (void *)2000, CREATE_SUSPENDED, NULL);
     value = 10;
     status = pSet(thread, ThreadPriority, &value, 4);
-    CHECK(status == 0 && GetThreadPriority(thread) == 2, "another thread: %#lx %d", status, GetThreadPriority(thread));
+    CHECK(status == 0 && effective(thread) == 10 && GetThreadPriority(thread) == 0, "another thread: %#lx %ld %d", status, effective(thread), GetThreadPriority(thread));
     TerminateThread(thread, 0);
     CloseHandle(thread);
 

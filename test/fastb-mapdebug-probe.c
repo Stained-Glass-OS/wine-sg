@@ -64,7 +64,15 @@ int main(void)
     if (info)
     {
         const char *base = strrchr(path, '\\');
-        check(info->ImageBase == nt->OptionalHeader.ImageBase, "ImageBase");
+        /* the file's preferred base: the loaded image's header carries the base it was loaded at (a
+         * relocated image, as Windows' loader does and Wine 12's does too) */
+        BYTE head[4096];
+        DWORD got = 0, file_base = 0;
+        HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        if (f != INVALID_HANDLE_VALUE && ReadFile(f, head, sizeof(head), &got, NULL) && got == sizeof(head))
+            file_base = ((IMAGE_NT_HEADERS32 *)(head + ((IMAGE_DOS_HEADER *)head)->e_lfanew))->OptionalHeader.ImageBase;
+        if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+        check(file_base && info->ImageBase == file_base, "ImageBase");
         check(info->SizeOfImage == nt->OptionalHeader.SizeOfImage, "SizeOfImage");
         check(info->TimeDateStamp == nt->FileHeader.TimeDateStamp, "time stamp");
         check(info->Machine == nt->FileHeader.Machine && info->Characteristics == nt->FileHeader.Characteristics, "machine and characteristics");

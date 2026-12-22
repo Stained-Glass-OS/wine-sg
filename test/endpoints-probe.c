@@ -142,6 +142,23 @@ static void friendly(IMMDevice *dev, WCHAR *out, int len)
         lstrcpynW(out, pv.pwszVal, len);
     PropVariantClear(&pv);
     IPropertyStore_Release(ps);
+    /* Windows' friendly name is "<form factor> (<the device's own name>)" -- "Speakers (Realtek(R) Audio)",
+     * as Wine 12 names them: the device's own name is the part in the brackets (winestack1 2026-12-22) */
+    {
+        int n = lstrlenW(out);
+        static const WCHAR *const kinds[] = { L"Speakers (", L"Headphones (", L"Microphone (" };
+        unsigned int k;
+        for (k = 0; k < sizeof(kinds) / sizeof(kinds[0]); k++)
+        {
+            int m = lstrlenW(kinds[k]);
+            if (n > m && !wcsncmp(out, kinds[k], m) && out[n - 1] == ')')
+            {
+                memmove(out, out + m, (n - m - 1) * sizeof(WCHAR));
+                out[n - m - 1] = 0;
+                break;
+            }
+        }
+    }
 }
 
 /* the active outputs: "name|name|" and the ID of the one named want (or NULL) */
