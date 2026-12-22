@@ -2,7 +2,8 @@
 . "$(dirname "$0")/scratch-home.sh"
 # olepro32.dll and dpnhpast.dll (patches/sg/5527): neither implements a class,
 # so DllGetClassObject answers CLASS_E_CLASSNOTAVAILABLE and leaves a NULL
-# pointer (olepro32 used to say S_OK and leave the pointer unset). 64- and 32-bit.
+# pointer (olepro32 used to say S_OK and leave the pointer unset). 64- and 32-bit;
+# olepro32 only in the 32-bit probe (32-bit only, as on Windows x64).
 #
 #   WINE=/opt/wine-sg/bin/wine test/dllclass-gate.sh
 # Mutant (dlls/olepro32/olepro32stubs.c; x86_64_CFLAGS / i386_CFLAGS = "-g -O2 -DSG_MUTANT_OLEPRO32_OK"):

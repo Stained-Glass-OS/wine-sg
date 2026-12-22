@@ -10,7 +10,12 @@ static int bad;
 
 int main(void)
 {
+    /* olepro32 is 32-bit only, as on Windows x64 (Wine 12 builds it for i386 only) */
+#ifdef _WIN64
+    static const char *dlls[] = { "dpnhpast.dll" };
+#else
     static const char *dlls[] = { "olepro32.dll", "dpnhpast.dll" };
+#endif
     unsigned int i;
 
     for (i = 0; i < sizeof(dlls) / sizeof(*dlls); i++)

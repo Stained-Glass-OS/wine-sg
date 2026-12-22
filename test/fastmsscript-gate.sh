@@ -9,7 +9,8 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
 [ -x "$WINESERVER" ] || WINESERVER="$(dirname "$WINE")/server/wineserver"
-MINGW="${MINGW:-x86_64-w64-mingw32-gcc}"
+# 32-bit: Wine 12 builds this DLL for i386 only, as Windows x64 ships it 32-bit only
+MINGW="${MINGW:-i686-w64-mingw32-gcc}"
 command -v "$MINGW" >/dev/null || { echo "SKIP: $MINGW not installed"; exit 77; }
 command -v xvfb-run >/dev/null || { echo "SKIP: needs xvfb-run"; exit 77; }
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
