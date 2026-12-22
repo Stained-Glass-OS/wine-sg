@@ -31,8 +31,9 @@ static void write_file(const char *name, const char *text)
     if (f) { fputs(text, f); fclose(f); }
 }
 
-/* WM_WINE_CLIENT_SURFACE (Stained Glass OS 6500) as another program would send it */
-#define SG_WM_CLIENT_SURFACE 0x8000000f
+/* Wine 12's WM_WINE_SETPIXELFORMAT, which a Vulkan surface in another process's window posts to it
+ * (wparam: the format, -1 for Vulkan; lparam: internal, 1), as another program would send it */
+#define SG_WM_SETPIXELFORMAT 0x80000011
 
 static void phase(const char *text)
 {
@@ -130,10 +131,10 @@ static int render(HWND target)
         pvkQueuePresentKHR(queue, &pi);
         Sleep(50);
     }
-    /* the message naming another process than the sender is refused, even from the host's own child */
+    /* the window's own pixel format (the non-internal form) is refused, even from the host's own child */
     {
         char text[64];
-        BOOL sent = SendNotifyMessageW(target, SG_WM_CLIENT_SURFACE, GetCurrentProcessId() + 4, 1);
+        BOOL sent = SendNotifyMessageW(target, SG_WM_SETPIXELFORMAT, 5, 0);
         snprintf(text, sizeof(text), "sent=%d\n", sent);
         write_file("C:\\forged.txt", text);
     }
@@ -202,7 +203,7 @@ int main(int argc, char **argv)
     {
         char text[64];
         HWND target = (HWND)(ULONG_PTR)strtoull(argv[2], NULL, 16);
-        BOOL sent = SendNotifyMessageW(target, SG_WM_CLIENT_SURFACE, GetCurrentProcessId(), 1);
+        BOOL sent = SendNotifyMessageW(target, SG_WM_SETPIXELFORMAT, (WPARAM)-1, 1);
         snprintf(text, sizeof(text), "sent=%d err=%lu\n", sent, sent ? 0 : GetLastError());
         write_file("C:\\spoof.txt", text);
         return 0;

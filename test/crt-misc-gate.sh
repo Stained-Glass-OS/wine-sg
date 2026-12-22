@@ -35,6 +35,8 @@ for p in p64 p32; do
         if printf '%s\n' "$out" | grep -qx 'RESULT: PASS'; then echo "ok   $p $mode"; else echo "FAIL $p $mode"; printf '%s\n' "$out" | grep -v '^ok'; RC=1; fi
     done
     for dll in msvcr70 msvcr71; do
+        # Windows has these only as 32-bit DLLs (Wine 12 builds them for i386 alone)
+        case "$p:$dll" in p64:msvcr70|p64:msvcr71|p64:msvcrtd|p64:crtdll) continue;; esac  # crt32only
         for code in 1 0; do
             (cd "$T" && timeout -s KILL 120 "$WINE" "$T/$p.exe" secerr $dll $code >"$T/out.txt" 2>"$T/err.txt" </dev/null)
             status=$?

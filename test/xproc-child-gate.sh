@@ -19,7 +19,7 @@
 #   WINE=/opt/wine-sg/bin/wine test/xproc-child-gate.sh
 #   (SG_DESKCOMP=<sg-deskcomp>, default /usr/libexec/stained-glass/sg-deskcomp: the covered print)
 # Mutants: SG_MUTANT_FOREIGN_SURFACE_PAINTED (win32u window.c), SG_MUTANT_PRINT_NO_FRAMES (dce.c),
-# SG_MUTANT_UIPI_CLIENT_SURFACE (server queue.c: the low-integrity renderer's message to an elevated host),
+# SG_MUTANT_UIPI_CLIENT_SURFACE (server queue.c: the low-integrity renderer's WM_WINE_SETPIXELFORMAT to an elevated host),
 # SG_MUTANT_UIPI_CLIENT_SURFACE_ANY (server: any low-integrity sender's message let through).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -98,11 +98,11 @@ if [ "$sbefore$safter" = FFFFFFFFFFFF ]; then echo "PASS  the rest of the host i
 else echo "FAIL  the host's own part is not white ($sbefore $safter)"; fail=1; fi
 case "$spoof" in
     sent=0*) echo "PASS  a low-integrity process the host did not start cannot claim a swap chain in its window ($spoof)";;
-    *) echo "FAIL  a low-integrity stranger's WM_WINE_CLIENT_SURFACE reached the host ($spoof)"; fail=1;;
+    *) echo "FAIL  a low-integrity stranger's WM_WINE_SETPIXELFORMAT reached the host ($spoof)"; fail=1;;
 esac
 case "$forged" in
-    sent=0*) echo "PASS  the renderer cannot claim a swap chain for another process ($forged)";;
-    *) echo "FAIL  WM_WINE_CLIENT_SURFACE naming another process got through ($forged)"; fail=1;;
+    sent=0*) echo "PASS  the renderer cannot set the host window's own pixel format ($forged)";;
+    *) echo "FAIL  WM_WINE_SETPIXELFORMAT (not internal) from the renderer got through ($forged)"; fail=1;;
 esac
 case "$print0" in
     "ok=1 child=ff0000 spot=ffffff") echo "PASS  PrintWindow from another process shows the child's frame";;
