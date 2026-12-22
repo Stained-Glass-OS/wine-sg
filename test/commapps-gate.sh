@@ -69,7 +69,7 @@ check() { if printf '%s\n' "$1" | grep -q "^$2"; then pass "$3"; else fail "$3 (
 
 check "$out" 'revocation_offline=1'          "a certificate whose CRL cannot be fetched has unknown (offline) revocation"
 check "$out" 'revocation_unknown_ignored=1'  "the SSL policy passes it with CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS"
-check "$out" 'revocation_unknown_strict=1'   "... and still fails it (CERT_E_REVOCATION_FAILURE) without them"
+check "$out" 'revocation_unknown_strict=1'   "... and still fails it without them (CRYPT_E_REVOCATION_OFFLINE, as Windows: crypt32 tests)"
 check "$out" 'handle_table=1'                "ProcessHandleTable lists the process's handles (64-bit)"
 check "$out" 'handle_count=1'                "ProcessHandleCount counts them (64-bit)"
 check "$out32" 'handle_table=1'              "ProcessHandleTable lists the process's handles (32-bit, WoW64)"

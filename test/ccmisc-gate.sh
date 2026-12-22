@@ -32,6 +32,17 @@ mkdir -p "$WINEPREFIX"
 timeout -s KILL 300 env DISPLAY= "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 cp "$T/ccmisc-probe.exe" "$WINEPREFIX/drive_c/"
+# the version 6 common controls, as on Windows (DrawShadowText, MirrorIcon's era): Wine 12 builds
+# comctl32 version 5 without the version 6 functions, as Windows' 5.82 is
+cat > "$WINEPREFIX/drive_c/ccmisc-probe.exe.manifest" <<'EOM'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                      processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+  </dependentAssembly></dependency>
+</assembly>
+EOM
 cat > "$T/run.sh" <<EOS
 #!/bin/sh
 cd "$WINEPREFIX/drive_c"

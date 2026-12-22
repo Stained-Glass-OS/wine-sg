@@ -30,6 +30,17 @@ mkdir -p "$WINEPREFIX"
 timeout -s KILL 300 env DISPLAY= "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 cp "$T/comctlstub-probe.exe" "$WINEPREFIX/drive_c/"
+# the themed (version 6) common controls, as on Windows: CCM_SETWINDOWTHEME is a version 6 message
+# (Wine 12 builds version 5 without it, as Windows' comctl32 5.82 is)
+cat > "$WINEPREFIX/drive_c/comctlstub-probe.exe.manifest" <<'EOM'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                      processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+  </dependentAssembly></dependency>
+</assembly>
+EOM
 cat > "$T/run.sh" <<EOS
 #!/bin/sh
 cd "$WINEPREFIX/drive_c"

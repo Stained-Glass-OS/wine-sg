@@ -10,7 +10,8 @@
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="$(sg_wineserver)"
-MINGW="${MINGW:-x86_64-w64-mingw32-gcc}"
+# a 32-bit probe: Direct3D 8 programs are 32-bit, and Wine 12 builds d3d8 for i386 only
+MINGW="${MINGW32:-i686-w64-mingw32-gcc}"
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 RC=0
 pass() { printf 'PASS  %s\n' "$*"; }
