@@ -4,7 +4,8 @@
 # themes\light\light.msstyles to themes\aero\aero.msstyles. A user whose saved theme
 # (HKCU\...\ThemeManager DllName) is the old file, gone after the upgrade, gets the new one at the
 # next theme load and keeps the colour scheme and size chosen; the new path is written back in the
-# form it was stored (REG_EXPAND_SZ with %SystemRoot%). Without it theming went off for every
+# form it was stored (REG_EXPAND_SZ with %SystemRoot%). Also when the old file is still there, as after
+# a real upgrade (the prefix update never deletes it). Without it theming went off for every
 # existing user after the upgrade. test/thememigrate-probe.c (GetCurrentThemeName, IsThemeActive).
 #   WINE=/opt/wine-sg/bin/wine test/thememigrate-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
@@ -58,5 +59,23 @@ printf '%s\n' "$out" | sed 's/^/      /'
 chk 'REG_EXPAND_SZ *%SystemRoot%\\resources\\themes\\aero\\aero\.msstyles$' "the new path is saved as it was stored"
 out=$("$WINE" reg query "$K" /v ColorName 2>/dev/null | tr -d '\r')
 chk 'REG_SZ *Dark$' "the saved colour scheme is untouched"
+
+# The upgrade as it really happens (QA VM, w12vm1 2026-12-22): a prefix update installs aero.msstyles
+# and never deletes Wine 10's light.msstyles, so the old file is still there -- in the machine's
+# shared prefix, and named by its default user hive for every account made after the upgrade too.
+# The stale copy must not keep the user on Wine 10's theme. Stored as SG's prefixes store it: REG_SZ.
+mkdir -p "$C/windows/resources/themes/light"
+cp "$C/windows/resources/themes/aero/aero.msstyles" "$C/windows/resources/themes/light/light.msstyles"
+"$WINE" reg add "$K" /v DllName /t REG_SZ /d 'C:\windows\resources\themes\light\light.msstyles' /f >/dev/null 2>&1
+"$WINE" reg add "$K" /v ColorName /d RoundedDark /f >/dev/null 2>&1
+"$WINESERVER" -w
+out=$(cd "$C" && timeout -s KILL 120 "$WINE" thememigrate-probe.exe 2>/dev/null </dev/null | tr -d '\r')
+printf '%s\n' "$out" | sed 's/^/      /'
+chk '^file=.*\\themes\\aero\\aero\.msstyles$' "with the old file still there (a real upgrade), the theme is the renamed file"
+chk '^color=RoundedDark$' "... and the user's colour scheme is kept"
+"$WINESERVER" -w
+out=$("$WINE" reg query "$K" /v DllName 2>/dev/null | tr -d '\r')
+printf '%s\n' "$out" | sed 's/^/      /'
+chk 'REG_SZ *C:\\windows\\resources\\themes\\aero\\aero\.msstyles$' "... and the new path is saved as it was stored (REG_SZ)"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC
