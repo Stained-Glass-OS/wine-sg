@@ -220,8 +220,10 @@ static void test_basic(void)
 
     hr = play(perf, seg1, 0, 0, &state1, NULL);
     CHECKF(hr == S_OK && state1, "PlaySegmentEx (%#lx)", hr);
+    /* Windows (Wine's dmime tests, run on Windows): NULL segment and state is E_POINTER; a segment and a
+     * state ask whether either plays */
     hr = IDirectMusicPerformance8_IsPlaying(perf, NULL, NULL);
-    CHECKF(hr == S_OK, "IsPlaying(NULL, NULL) while a segment plays is S_OK (%#lx)", hr);
+    CHECKF(hr == E_POINTER, "IsPlaying(NULL, NULL) while a segment plays is E_POINTER (%#lx)", hr);
     hr = IDirectMusicPerformance8_IsPlaying(perf, (IDirectMusicSegment *)seg1, NULL);
     CHECKF(hr == S_OK, "IsPlaying(segment) is S_OK (%#lx)", hr);
     hr = IDirectMusicPerformance8_IsPlaying(perf, (IDirectMusicSegment *)seg1, state1);
@@ -234,7 +236,7 @@ static void test_basic(void)
     hr = play(perf, seg2, 0, 0, &state2, NULL);
     CHECKF(hr == S_OK, "second PlaySegmentEx (%#lx)", hr);
     hr = IDirectMusicPerformance8_IsPlaying(perf, (IDirectMusicSegment *)seg1, state2);
-    CHECKF(hr == S_FALSE, "IsPlaying(segment, state of another segment) is S_FALSE (%#lx)", hr);
+    CHECKF(hr == S_OK, "IsPlaying(segment, state of another segment) is S_OK: either plays (%#lx)", hr);
 
     /* StopEx takes states, segments or nothing */
     hr = IDirectMusicPerformance8_StopEx(perf, (IUnknown *)state1, 0, 0);
@@ -247,7 +249,7 @@ static void test_basic(void)
     CHECKF(hr == E_INVALIDARG, "StopEx(performance) is E_INVALIDARG (%#lx)", hr);
     hr = IDirectMusicPerformance8_StopEx(perf, (IUnknown *)seg2, 0, 0);
     CHECKF(hr == S_OK, "StopEx(segment) (%#lx)", hr);
-    hr = IDirectMusicPerformance8_IsPlaying(perf, NULL, NULL);
+    hr = IDirectMusicPerformance8_IsPlaying(perf, (IDirectMusicSegment *)seg2, state1);
     CHECKF(hr == S_FALSE, "nothing plays after the segment was stopped (%#lx)", hr);
 
     IDirectMusicSegmentState_Release(state1);
@@ -255,7 +257,7 @@ static void test_basic(void)
     hr = play(perf, seg1, 0, 0, &state1, NULL);
     hr = IDirectMusicPerformance8_StopEx(perf, NULL, 0, 0);
     CHECKF(hr == S_OK, "StopEx(NULL) (%#lx)", hr);
-    hr = IDirectMusicPerformance8_IsPlaying(perf, NULL, NULL);
+    hr = IDirectMusicPerformance8_IsPlaying(perf, (IDirectMusicSegment *)seg1, state1);
     CHECKF(hr == S_FALSE, "nothing plays after StopEx(NULL) (%#lx)", hr);
     IDirectMusicSegmentState_Release(state1);
 

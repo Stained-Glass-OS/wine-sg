@@ -39,7 +39,9 @@ sleep 3
 "$WINE" dispchange-probe.exe icon >/dev/null 2>&1 &
 sleep 3
 P tray
-P change 1280 800; sleep 3
+# 1280x960 (4:3): in every mode list -- Wine 12 builds its list from the host's modes and a standard
+# set without 1280x800 (upstream 8f85c44459), so the gate takes a size both lists have
+P change 1280 960; sleep 3
 P tray
 "$WINESERVER" -k
 EOF
@@ -49,7 +51,7 @@ sed 's/^/      /' "$T/log.out" 2>/dev/null
 set -- $(sed -n 3p "$T/log.out")
 # tray VISIBLE L T R B icon X Y screen W H
 [ "${2:-}" = 1 ] && pass "the taskbar is shown after the change" || fail "the taskbar is hidden after the change"
-[ "${4:-}" = 760 ] && [ "${5:-}" = 1280 ] && [ "${6:-}" = 800 ] && pass "on the new screen's bottom edge" || fail "taskbar at ${3:-?},${4:-?},${5:-?},${6:-?}"
-[ "${8:-0}" -gt $(( ${11:-0} - 300 )) ] 2>/dev/null && [ "${8:-0}" -lt "${11:-0}" ] 2>/dev/null && [ "${9:-0}" -gt 760 ] 2>/dev/null && pass "its notification icon beside the clock (x ${8})" || fail "the icon is at ${8:-?},${9:-?}"
+[ "${4:-}" = 920 ] && [ "${5:-}" = 1280 ] && [ "${6:-}" = 960 ] && pass "on the new screen's bottom edge" || fail "taskbar at ${3:-?},${4:-?},${5:-?},${6:-?}"
+[ "${8:-0}" -gt $(( ${11:-0} - 300 )) ] 2>/dev/null && [ "${8:-0}" -lt "${11:-0}" ] 2>/dev/null && [ "${9:-0}" -gt 920 ] 2>/dev/null && pass "its notification icon beside the clock (x ${8})" || fail "the icon is at ${8:-?},${9:-?}"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC
