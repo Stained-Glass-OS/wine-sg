@@ -32,22 +32,29 @@ static OBJ get_statics(const WCHAR *cls, const GUID *iid)
     return st;
 }
 
-/* the operation must be complete at once; returns the result object (or NULL) */
+/* the operation completes (as on Windows it may run on after the call returns: Wine 12's adapter statics run
+ * GetDefaultAsync on the thread pool); returns the result object (or NULL) */
 static OBJ op_result(OBJ op, const char *what)
 {
-    OBJ info = NULL, result = (OBJ)1;
-    int status = -1;
+    OBJ info = NULL, result = NULL;
+    int status = -1, i;
     HRESULT hr = CALL(op, 0, HRESULT, &IID_IAsyncInfo_, &info);
 
     CHECK(hr == S_OK, "%s: IAsyncInfo %08lx", what, hr);
     if (hr == S_OK)
     {
-        CALL(info, 7, HRESULT, &status);
+        for (i = 0; i < 500; i++)
+        {
+            CALL(info, 7, HRESULT, &status);
+            if (status != 0) break;   /* Started */
+            Sleep(10);
+        }
         CHECK(status == 1, "%s: status %d", what, status);
         CALL(info, 2, ULONG);
     }
     hr = CALL(op, 8, HRESULT, &result);
     CHECK(hr == S_OK, "%s: GetResults %08lx", what, hr);
+    if (hr != S_OK) result = NULL;
     return result;
 }
 
@@ -94,12 +101,14 @@ int main(void)
     *(DWORD *)radio_info = 520;   /* sizeof(BLUETOOTH_RADIO_INFO) */
     ret = get_radio_info(NULL, NULL);
     CHECK(ret == ERROR_INVALID_PARAMETER, "NULL info: %lu", ret);
+    /* a NULL radio is a bad parameter before the size is looked at (Microsoft's documentation: hRadio or
+     * pRadioInfo NULL -> ERROR_INVALID_PARAMETER; Wine's Windows-run bluetoothapis radio.c test) */
     *(DWORD *)radio_info = 3;
     ret = get_radio_info(NULL, radio_info);
-    CHECK(ret == ERROR_REVISION_MISMATCH, "wrong size: %lu", ret);
+    CHECK(ret == ERROR_INVALID_PARAMETER, "wrong size, NULL radio: %lu", ret);
     *(DWORD *)radio_info = 520;
     ret = get_radio_info(NULL, radio_info);
-    CHECK(ret == ERROR_INVALID_HANDLE, "NULL radio: %lu", ret);
+    CHECK(ret == ERROR_INVALID_PARAMETER, "NULL radio: %lu", ret);
     ret = get_radio_info((HANDLE)0x1234, radio_info);
     CHECK(ret == ERROR_INVALID_HANDLE, "bad radio: %lu", ret);
     if (no_radio)
@@ -117,10 +126,11 @@ int main(void)
     SetLastError(0xdeadbeef);
     h = find_first(NULL, dev_info);
     CHECK(!h && GetLastError() == ERROR_INVALID_PARAMETER, "NULL params: %lu", GetLastError());
+    /* a wrong dwSize is a revision mismatch (Wine's Windows-run bluetoothapis device.c test) */
     *(DWORD *)dev_info = 4;
     SetLastError(0xdeadbeef);
     h = find_first(params, dev_info);
-    CHECK(!h && GetLastError() == ERROR_INVALID_PARAMETER, "bad info size: %lu", GetLastError());
+    CHECK(!h && GetLastError() == ERROR_REVISION_MISMATCH, "bad info size: %lu", GetLastError());
     *(DWORD *)dev_info = 560;
     SetLastError(0xdeadbeef);
     h = find_first(params, dev_info);
@@ -129,10 +139,11 @@ int main(void)
     CHECK(!find_next(NULL, dev_info) && GetLastError() == ERROR_INVALID_HANDLE, "FindNext NULL: %lu", GetLastError());
     SetLastError(0xdeadbeef);
     CHECK(!find_close(NULL) && GetLastError() == ERROR_INVALID_HANDLE, "FindClose NULL: %lu", GetLastError());
+    /* a NULL radio handle: E_HANDLE (Wine 12, upstream 897d77ff8f: the radio is checked first) */
     ret = get_device_info(NULL, NULL);
-    CHECK(ret == ERROR_INVALID_PARAMETER, "GetDeviceInfo NULL: %lu", ret);
+    CHECK(ret == E_HANDLE, "GetDeviceInfo NULL: %lu", ret);
     ret = get_device_info(NULL, dev_info);
-    CHECK(ret == ERROR_NOT_FOUND, "GetDeviceInfo unknown: %lu", ret);
+    CHECK(ret == E_HANDLE, "GetDeviceInfo unknown: %lu", ret);
 
     /* the WinRT adapter */
     st = get_statics(L"Windows.Devices.Bluetooth.BluetoothAdapter", &IID_IBluetoothAdapterStatics_);
