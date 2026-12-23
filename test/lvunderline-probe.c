@@ -49,7 +49,13 @@ static void repaint(void)
 static void hover_item0(void)
 {
     RECT r;
+    POINT pt;
     ListView_GetItemRect(list, 0, &r, LVIR_LABEL);
+    /* the pointer really over the item: TrackMouseEvent posts WM_MOUSELEAVE at once when the cursor is
+     * not in the window, as on Windows (Wine 12, a694af30fd), and the repaint's pump took it */
+    pt.x = (r.left + r.right) / 2; pt.y = (r.top + r.bottom) / 2;
+    ClientToScreen(list, &pt);
+    SetCursorPos(pt.x, pt.y);
     SendMessageW(list, WM_MOUSEMOVE, 0, MAKELPARAM((r.left + r.right) / 2, (r.top + r.bottom) / 2));
 }
 
@@ -89,6 +95,17 @@ int main(void)
 
     ListView_SetExtendedListViewStyle(list, LVS_EX_TRACKSELECT | LVS_EX_ONECLICKACTIVATE | LVS_EX_UNDERLINEHOT);
     hover_item0();
+    SetCursorPos(900, 700);   /* the pointer really leaves (outside the window), as the message says */
+    {
+        /* the pointer's moves (over the item, then away) come first, as they would */
+        MSG msg;
+        DWORD end = GetTickCount() + 300;
+        while ((LONG)(end - GetTickCount()) > 0)
+        {
+            while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            Sleep(20);
+        }
+    }
     SendMessageW(list, WM_MOUSELEAVE, 0, 0);
     check(ListView_GetHotItem(list) == -1, "the pointer leaving: no hot item");
     repaint();
