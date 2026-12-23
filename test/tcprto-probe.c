@@ -1,6 +1,6 @@
 /* SIO_TCP_INITIAL_RTO (wine-sg 8900; test/tcprto-gate.sh). Three TCP sockets get MaxSynRetransmissions
- * 3, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS and 9; the gate reads Linux's TCP_SYNCNT of the process's
- * sockets while the probe waits (READY), then creates the file named by argv[1] to let it finish. */
+ * 3, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS and 9 (then the defaults again); the gate reads Linux's
+ * TCP_SYNCNT/TCP_USER_TIMEOUT of the process's sockets while the probe waits (READY), then creates the file named by argv[1] to let it finish. */
 #include <winsock2.h>
 #include <windows.h>
 #include <mstcpip.h>
@@ -40,7 +40,7 @@ int main(int argc, char **argv)
           "SIO_TCP_INITIAL_RTO no SYN retransmissions (what libuv sets for loopback connects) succeeds");
     check(!set_rto(s[2], 3000, 9, sizeof(TCP_INITIAL_RTO_PARAMETERS)), "SIO_TCP_INITIAL_RTO Rtt 3000 ms, 9 SYNs succeeds");
     check(!set_rto(s[2], TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_UNSPECIFIED_MAX_SYN_RETRANSMISSIONS,
-                   sizeof(TCP_INITIAL_RTO_PARAMETERS)), "unspecified values succeed (and change nothing)");
+                   sizeof(TCP_INITIAL_RTO_PARAMETERS)), "unspecified values succeed (the defaults)");
     check(set_rto(s[2], 0, 3, 2) == SOCKET_ERROR, "a buffer smaller than TCP_INITIAL_RTO_PARAMETERS fails");
     u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
     check(set_rto(u, TCP_INITIAL_RTO_UNSPECIFIED_RTT, 3, sizeof(TCP_INITIAL_RTO_PARAMETERS)) == SOCKET_ERROR,
