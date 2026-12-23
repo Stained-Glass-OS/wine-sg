@@ -7,9 +7,9 @@
 # bytes and without its length field, so the walk went on in the middle of
 # records: obs.dll's PDB gave 10.7 million bogus symbols, gigabytes and 2
 # minutes, then an assertion that aborted the program loading them (OBS's
-# crash handler, winedbg). The gate builds a DLL and a PDB for it (with
-# llvm-pdbutil yaml2pdb) whose first function holds two such nested sites;
-# the function after them must be read, and nothing else invented.
+# crash handler, winedbg). The gate builds a DLL and its PDB (clang, lld)
+# whose first function holds two such nested sites; the function after them
+# must be read, and nothing else invented.
 #
 #   WINE=/opt/wine-sg/bin/wine test/dbghelpinline-gate.sh
 set -u
@@ -21,7 +21,7 @@ RC=0
 pass() { printf 'PASS  %s\n' "$*"; }
 fail() { printf 'FAIL  %s\n' "$*"; RC=1; }
 command -v x86_64-w64-mingw32-gcc >/dev/null || { echo "SKIP: mingw-w64 not installed"; exit 77; }
-command -v llvm-pdbutil >/dev/null || { echo "SKIP: llvm-pdbutil (llvm) not installed"; exit 77; }
+for t in llvm-pdbutil clang ld.lld; do command -v $t >/dev/null || { echo "SKIP: $t (llvm, clang, lld) not installed"; exit 77; }; done
 command -v python3 >/dev/null || { echo "SKIP: python3 not installed"; exit 77; }
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
 unset DISPLAY WAYLAND_DISPLAY
@@ -29,48 +29,40 @@ unset DISPLAY WAYLAND_DISPLAY
 T=$(mktemp -d /var/tmp/sg-dbghelpinline.XXXXXX)
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d;winedbg.exe=d" WINESERVER
 trap '"$WINESERVER" -k 2>/dev/null; rm -rf "$T"' EXIT INT TERM
-printf 'int __declspec(dllexport) before_inline(int x) { return x + 1; }\nint __declspec(dllexport) after_inline(int x) { return x * 2; }\n' > "$T/t.c"
-TMPDIR=/var/tmp x86_64-w64-mingw32-gcc -O1 -shared -o "$T/t.dll" "$T/t.c" -Wl,--pdb="$T/t.pdb" &&
+# a realistic PDB (Wine 12's reader, as Windows' dbghelp, finds functions through the globals stream's
+# S_PROCREF and addresses through the section contributions, which a yaml2pdb PDB lacks): clang
+# with CodeView and lld write one whose first function inlines a function that inlines another --
+# two nested S_INLINESITE records; their inlinee ids are then turned into ones outside the PDB's
+# IPI stream, as an LTCG build's ids of other modules are
+cat > "$T/t.c" <<'EOF'
+static int g_k = 3;
+static inline __attribute__((always_inline)) int inner_step(int x) { return x * g_k + 7; }
+static inline __attribute__((always_inline)) int outer_step(int x) { return inner_step(x) ^ (x >> 1); }
+int __declspec(dllexport) before_inline(int x) { return outer_step(x) + 1; }
+int __declspec(dllexport) after_inline(int x) { return x * 2 + g_k; }
+EOF
+(cd "$T" && TMPDIR=/var/tmp clang --target=x86_64-w64-mingw32 -gcodeview -g -O2 -shared -fuse-ld=lld \
+    -Wl,--pdb=t.pdb -o t.dll t.c) >/dev/null 2>&1 &&
 TMPDIR=/var/tmp x86_64-w64-mingw32-gcc -O2 -o "$T/inl.exe" "$HERE/dbghelpinline-probe.c" -ldbghelp ||
     { fail "probe did not build"; exit 1; }
-# the PDB the DLL names: its GUID and age, the functions' offsets in .text
-guid=$(python3 - "$T/t.dll" <<'EOF'
-import sys, uuid
-d = open(sys.argv[1], 'rb').read()
-i = d.find(b'RSDS')
-print('{%s}' % str(uuid.UUID(bytes_le=d[i + 4:i + 20])).upper())
+python3 - "$T/t.pdb" <<'EOF'
+import sys, struct
+# each S_INLINESITE (0x114d) record's inlinee -> 0x80000001, 0x80000002 (ids not in the IPI stream)
+d = bytearray(open(sys.argv[1], 'rb').read())
+n = 0; i = 0
+while (i := d.find(b'\x4d\x11', i)) >= 0:
+    if i >= 2 and i + 14 <= len(d):
+        reclen = struct.unpack_from('<H', d, i - 2)[0]
+        if 14 <= reclen <= 64 and reclen % 4 == 2 and 0x1000 <= struct.unpack_from('<I', d, i + 10)[0] < 0x10000:
+            n += 1
+            struct.pack_into('<I', d, i + 10, 0x80000000 + n)
+    i += 2
+open(sys.argv[1], 'wb').write(d)
 EOF
-)
-offs=$(x86_64-w64-mingw32-nm "$T/t.dll" | python3 -c '
-import sys
-syms = {l.split()[2]: int(l.split()[0], 16) for l in sys.stdin if len(l.split()) == 3}
-text = min(v for k, v in syms.items() if k in ("before_inline", "after_inline")) & ~0xfff
-print(syms["before_inline"] - text, syms["after_inline"] - text)')
-set -- $offs
-proc() { # proc NAME END OFFSET
-    printf '          - Kind: S_GPROC32\n            ProcSym:\n              PtrParent: 0\n              PtrEnd: %s\n              PtrNext: 0\n              CodeSize: 4\n              DbgStart: 0\n              DbgEnd: 3\n              FunctionType: 116\n              Segment: 1\n              Offset: %s\n              Flags: [ ]\n              DisplayName: %s\n' "$2" "$3" "$1"
-}
-site() { # site PARENT END INLINEE
-    printf '          - Kind: S_INLINESITE\n            InlineSiteSym:\n              PtrParent: %s\n              PtrEnd: %s\n              Inlinee: %s\n' "$1" "$2" "$3"
-}
-ends() { printf '          - Kind: %s\n            ScopeEndSym: {}\n' "$1"; }
-{
-    printf -- '---\nPdbStream:\n  Age: 1\n  Guid: '"'"'%s'"'"'\n  Signature: 1\n  Features: [ VC140 ]\n  Version: VC70\n' "$guid"
-    printf 'DbiStream:\n  VerHeader: V70\n  Age: 1\n  BuildNumber: 36363\n  PdbDllVersion: 0\n  PdbDllRbld: 0\n  Flags: 0\n  MachineType: Amd64\n'
-    printf '  Modules:\n    - Module: t.obj\n      ObjFile: t.obj\n      Modi:\n        Signature: 4\n        Records:\n'
-    # offsets: proc 4 (56), sites 60 and 76 (16 each), their ends 92 and 96,
-    # S_END 100, after_inline 104 (52), its S_END 156
-    proc before_inline 100 "$1"
-    site 4 96 2147483649
-    site 60 92 2147483650
-    ends S_INLINESITE_END; ends S_INLINESITE_END; ends S_END
-    proc after_inline 156 "$2"
-    ends S_END
-    printf '...\n'
-} > "$T/t.yaml"
-rm -f "$T/t.pdb"
-llvm-pdbutil yaml2pdb --pdb="$T/t.pdb" "$T/t.yaml" >/dev/null 2>&1 &&
-    llvm-pdbutil dump --symbols "$T/t.pdb" | grep -q "156 | S_END" || { fail "the test PDB was not made as planned"; exit 1; }
+llvm-pdbutil dump --symbols --globals --section-contribs "$T/t.pdb" > "$T/t.dump" 2>&1
+[ "$(grep -c 'inlinee = 0x8000000[12], parent' "$T/t.dump")" = 2 ] &&
+    grep -q "S_PROCREF .*after_inline" "$T/t.dump" && grep -q 'SC\[.text\]' "$T/t.dump" ||
+    { fail "the test PDB was not made as planned"; exit 1; }
 
 timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
