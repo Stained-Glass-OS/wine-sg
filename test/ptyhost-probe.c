@@ -92,6 +92,9 @@ int main(void)
     si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, size);
     InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size);
     UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, &pty, sizeof(void *), NULL, NULL);   /* the HPCON */
+    /* no standard handles of ours (this probe's own are a pipe, which a child of a pseudoconsole keeps on
+     * Windows unless STARTF_USESTDHANDLES says otherwise): the pseudoconsole's, as Windows Terminal asks */
+    si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     wcscpy(cmd, L"C:\\windows\\system32\\cmd.exe /c echo sg-pty-hello");
     ok = CreateProcessW(NULL, cmd, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &client);
     name[0] = 0;
