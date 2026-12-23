@@ -119,7 +119,10 @@ int main(void)
     SearchPathA(NULL, "rundll32.exe", NULL, MAX_PATH, want, NULL);
     CHECK(path_after_setpath("rundll32", got, &hr) && !lstrcmpiA(got, want));
     CHECK(path_after_setpath("\"c:\\nonexistent\\file\"", got, &hr) && !strcmp(got, "C:\\nonexistent\\file"));
-    CHECK(path_after_setpath("c:\\nonexistent\\file", got, &hr) && hr == S_FALSE && !strcmp(got, "C:\\nonexistent\\file"));
+    /* a path that does not exist is taken, S_OK (Wine's Windows-run shell32 shelllink test: "WinXP returns S_OK";
+       a trailing backslash is dropped) */
+    CHECK(path_after_setpath("c:\\nonexistent\\file", got, &hr) && hr == S_OK && !strcmp(got, "C:\\nonexistent\\file"));
+    CHECK(path_after_setpath("c:\\nonexistent\\file\\", got, &hr) && hr == S_OK && !lstrcmpiA(got, "C:\\nonexistent\\file"));
 
     /* an unknown stock icon */
     memset(&sii, 0x23, sizeof(sii));
