@@ -1,5 +1,5 @@
-/* A fake graphics driver tablet interface for the wintab32 gate (patch 3652).  The probe loads it as
-   the display driver of wintab32 only (the registry value is restored right after). */
+/* A fake tablet for the wintab32 gate (patch 3652): the driver's answers (Wine 12: through
+   FakeMessageCall in place of win32u's NtUserMessageCall in wintab32's imports), and the packet hooks. */
 #include <windows.h>
 
 typedef struct { UINT pkContext, pkStatus; LONG pkTime; DWORD pkChanged; UINT pkSerialNumber, pkCursor;
@@ -12,6 +12,30 @@ static volatile LONG hook1_count, hook2_count;
 static volatile UINT hook1_last_buttons;
 static LRESULT (WINAPI *hook_next)(HANDLE, int, WPARAM, LPARAM);
 static HANDLE hook2_handle;
+
+/* Wine 12: wintab32 reaches the tablet through win32u (NtUserMessageCall, NtUserWintabDriverCall); the
+   probe points wintab32's import of NtUserMessageCall at FakeMessageCall, which answers as a tablet
+   driver would (codes from Wine's ntuser.h) and passes every other call on */
+#define NTUSER_WINTAB_DRIVER_CALL 0x0309
+enum { WINTAB_ATTACH, WINTAB_INFO, WINTAB_INIT, WINTAB_PACKET };
+typedef LRESULT (WINAPI *message_call_fn)(HWND, UINT, WPARAM, LPARAM, void *, DWORD, BOOL);
+static message_call_fn real_message_call;
+__declspec(dllexport) UINT CDECL WTInfoW(UINT cat, UINT idx, void *out);
+__declspec(dllexport) void CDECL FakeSetRealMessageCall(void *fn) { real_message_call = fn; }
+__declspec(dllexport) LRESULT WINAPI FakeMessageCall(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, void *info,
+                                                     DWORD type, BOOL ansi)
+{
+    if (type != NTUSER_WINTAB_DRIVER_CALL)
+        return real_message_call ? real_message_call(hwnd, msg, wp, lp, info, type, ansi) : 0;
+    switch (msg)
+    {
+    case WINTAB_INIT:   def_hwnd = hwnd; return 1;
+    case WINTAB_ATTACH: return 1;
+    case WINTAB_INFO:   return WTInfoW(wp, lp, info);
+    case WINTAB_PACKET: *(PKT *)info = current; return 1;
+    }
+    return 0;
+}
 
 __declspec(dllexport) int CDECL LoadTabletInfo(HWND h) { def_hwnd = h; return 1; }
 __declspec(dllexport) int CDECL AttachEventQueueToTablet(HWND h) { return 1; }
