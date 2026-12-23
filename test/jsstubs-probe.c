@@ -76,7 +76,9 @@ int main(void)
     hr = CoCreateInstance(&CLSID_JScript, NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void **)&script);
     if (FAILED(hr)) { printf("FAIL  no JScript engine: %#lx\nRESULT: FAIL\n", hr); return 1; }
     IActiveScript_QueryInterface(script, &IID_IActiveScriptProperty, (void **)&prop);
-    V_VT(&ver) = VT_I4; V_I4(&ver) = 0x400 | 0x102;  /* HTML, ES5: what a standards-mode page gets */
+    /* HTML | ES5_1 (0x103), what an IE10 standards-mode page gets in Wine 12's numbering: typed arrays (ArrayBuffer)
+     * came with IE10, not in IE9's ES5 (0x102); in 10.0's numbering 0x103 was ES6, which has them too */
+    V_VT(&ver) = VT_I4; V_I4(&ver) = 0x400 | 0x103;
     IActiveScriptProperty_SetProperty(prop, SCRIPTPROP_INVOKEVERSIONING, NULL, &ver);
     IActiveScriptProperty_Release(prop);
     IActiveScript_QueryInterface(script, &IID_IActiveScriptParse, (void **)&parse);

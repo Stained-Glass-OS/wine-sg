@@ -1,7 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # JScript stubs (patches/sg/1653), 64- and 32-bit: test/jsstubs-probe.c is
-# a script host running JScript in the ES5 mode pages and HTAs get --
+# a script host running JScript in the IE10 standards mode (Wine 12: HTML|ES5_1, 0x403) --
 # JSON.stringify with toJSON (Date's too), an array replacer and circular
 # values (TypeError 5034); JSON.parse errors (SyntaxError); decodeURI of
 # bad sequences (URIError); apply with a non-array (TypeError 5028) or
