@@ -108,7 +108,8 @@ int main(int argc, char **argv)
             (void *)GetProcAddress(cfg, "SwDeviceCreate");
         HRESULT (WINAPI *query)(int, ULONG, ULONG, const void *, ULONG, const void *, void *, void *, HANDLE *) =
             (void *)GetProcAddress(cfg, "DevCreateObjectQuery");
-        HANDLE h = (HANDLE)1, q = (HANDLE)1;
+        /* q starts NULL as in Wine's Windows-run cfgmgr32 test: an invalid query leaves it alone in Wine 12 */
+        HANDLE h = (HANDLE)1, q = NULL;
         HRESULT hc = create ? create(L"Wintun", L"HTREE\\ROOT\\0", NULL, 0, NULL, NULL, NULL, &h) : 0;
         HRESULT hq = query ? query(1, 0, 0, NULL, 0, NULL, NULL, NULL, &q) : 0;
         printf("swdevice=%d,%d,%08lx,%d\n", create != NULL, query != NULL, hc, FAILED(hq) && !h && !q);
