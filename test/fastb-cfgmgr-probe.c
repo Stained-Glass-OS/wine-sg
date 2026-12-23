@@ -55,13 +55,15 @@ int main(void)
     check(add(21, 24, a, 0) == CR_SUCCESS, "touching add joins");
     check(first(a, &s, &e, &el, 0) == CR_SUCCESS && s == 10 && e == 28, "10-28 after joining");
     check(add(29, 29, a, 0) == CR_SUCCESS && first(a, &s, &e, &el, 0) == CR_SUCCESS && e == 40, "adjacent value joins all");
-    check(test(15, 35, a, 0) == CR_SUCCESS, "15-35 available");
-    check(test(5, 12, a, 0) == CR_FAILURE, "5-12 not available");
+    /* Microsoft: CR_SUCCESS when the range conflicts with no range in the list, CR_FAILURE when it overlaps one */
+    check(test(15, 35, a, 0) == CR_FAILURE, "15-35 overlaps 10-40: not available");
+    check(test(5, 12, a, 0) == CR_FAILURE, "5-12 overlaps 10-40: not available");
+    check(test(41, 50, a, 0) == CR_SUCCESS && test(0, 9, a, 0) == CR_SUCCESS, "41-50 and 0-9 are available");
     check(add(9, 1, a, 0) == CR_INVALID_RANGE, "reversed range");
     check(del(20, 30, a, 0) == CR_SUCCESS, "delete the middle");
     check(first(a, &s, &e, &el, 0) == CR_SUCCESS && s == 10 && e == 19 && next(&el, &s, &e, 0) == CR_SUCCESS && s == 31 && e == 40,
           "10-19 and 31-40 remain");
-    check(create(&b, 0) == CR_SUCCESS && dup(a, b, 0) == CR_SUCCESS && test(31, 40, b, 0) == CR_SUCCESS, "dup");
+    check(create(&b, 0) == CR_SUCCESS && dup(a, b, 0) == CR_SUCCESS && test(31, 40, b, 0) == CR_FAILURE && test(20, 30, b, 0) == CR_SUCCESS, "dup");
     check(create(&c, 0) == CR_SUCCESS, "second list");
     check(invert(a, c, 100, 0) == CR_SUCCESS && first(c, &s, &e, &el, 0) == CR_SUCCESS && s == 0 && e == 9 &&
           next(&el, &s, &e, 0) == CR_SUCCESS && s == 20 && e == 30 && next(&el, &s, &e, 0) == CR_SUCCESS && s == 41 && e == 100 &&
