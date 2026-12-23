@@ -5,8 +5,9 @@
 # u_charsToUChars", eM Client), forwarded to the host's ICU, and it works, 64- and 32-bit.
 # test/icushim-probe.c.
 #   WINE=/opt/wine-sg/bin/wine test/icushim-gate.sh
-# Mutant: SG_MUTANT_ICU_NO_HOST (dlls/icu/host.c); by hand: a line of the list removed from
-# dlls/icu/icu.spec -> "missing".
+# Wine 12: 6268 dropped, upstream's icu.dll is its bundled ICU 72 (all names below exported; the
+# deprecated ucol_setVariableTop, which 10.0's list wrongly required, is in neither Windows' icu.dll
+# nor .NET's required list). By hand: a name of the list removed from dlls/icu/icu.spec -> "missing".
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

@@ -41,7 +41,8 @@ static const char *names[] =
     "ucol_safeClone",
     "ucol_setAttribute",
     "ucol_setMaxVariable",
-    "ucol_setVariableTop",
+    /* not ucol_setVariableTop: deprecated, not in Windows' or Wine 12's icu.dll (U_HIDE_DEPRECATED_API);
+     * .NET binds it only as optional (5-8) or not at all (main's pal_icushim_internal.h, 2026-12) */
     "ucol_strcoll",
     "ucurr_forLocale",
     "ucurr_getName",
