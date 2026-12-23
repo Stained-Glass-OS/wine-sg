@@ -4,7 +4,7 @@
 # handshake the cipher suite number, the key exchange group and the endpoint binding (test/secur32schannel-probe.c).
 #
 #   WINE=/opt/wine-sg/bin/wine test/secur32schannel-gate.sh
-# Mutants (secur32): SG_MUTANT_SCH_NO_ALGS, SG_MUTANT_SCH_NO_KEYCRED (schannel.c), SG_MUTANT_SCH_SUITE (schannel_gnutls.c).
+# Mutants (secur32): SG_MUTANT_SCH_NO_ALGS, SG_MUTANT_SCH_NO_KEYCRED, SG_MUTANT_SCH_BINDING_SHA1 (schannel.c), SG_MUTANT_SCH_SUITE (schannel_gnutls.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
