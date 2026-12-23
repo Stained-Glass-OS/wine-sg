@@ -612,8 +612,9 @@ static void test_status_and_output(void)
            st.ulInputWordPos == 0 && st.ulInputWordLen == 0 && st.lBookmarkId == 0, "GetStatus of an idle new voice (%#lx, state %lu)", hr, st.dwRunningState);
     CHECKF(bm && !*bm, "GetStatus: no bookmark gives an empty string");
     CoTaskMemFree(bm);
+    /* Windows answers S_OK without anything to fill (Wine's Windows-run sapi test test_spvoice) */
     hr = ISpVoice_GetStatus(v, NULL, NULL);
-    CHECKF(hr == E_POINTER, "GetStatus(NULL) is E_POINTER (%#lx)", hr);
+    CHECKF(hr == S_OK, "GetStatus(NULL, NULL) is S_OK (%#lx)", hr);
 
     done_ev = ISpVoice_SpeakCompleteEvent(v);
     CHECKF(done_ev != NULL && WaitForSingleObject(done_ev, 0) == WAIT_OBJECT_0, "SpeakCompleteEvent is signaled while idle");
@@ -643,6 +644,17 @@ static void test_status_and_output(void)
     CHECKF(st.ulInputSentPos == 0 && st.ulInputSentLen == 9, "the sentence was length 9 at 0 (%lu, %lu)", st.ulInputSentPos, st.ulInputSentLen);
     CHECKF(st.lBookmarkId == 7 && bm && !wcscmp(bm, L"mark"), "the last bookmark was 7, mark");
     CoTaskMemFree(bm);
+    /* a synchronous Speak returns with the voice done, every time (the engine's answer and the idle state
+       come together: Wine 12's queue went idle only after the caller had its answer) */
+    {
+        int i, busy = 0;
+        for (i = 0; i < 30; i++)
+        {
+            ISpVoice_Speak(v, L"again", 0, NULL);
+            if (ISpVoice_GetStatus(v, &st, NULL) != S_OK || st.dwRunningState != SPRS_DONE) busy++;
+        }
+        CHECKF(!busy, "right after a synchronous Speak the voice is done (%d of 30 still speaking)", busy);
+    }
     g_speak_hr = E_FAIL;
     hr = ISpVoice_Speak(v, L"fail", 0, &stream);
     CHECKF(hr == E_FAIL, "Speak returns the engine's failure (%#lx)", hr);
@@ -1138,13 +1150,23 @@ static void test_xml(void)
     CHECKF(hr == S_OK && g_nfrags == 1 && g_frags[0].vol == 7, "SPF_PERSIST_XML is accepted (%#lx)", hr);
     hr = ISpVoice_Speak(v, L"<volume level=\"8\">f</volume>", SPF_PARSE_SAPI, &stream);
     CHECKF(hr == S_OK && g_nfrags == 1 && g_frags[0].vol == 8, "SPF_PARSE_SAPI parses the markup (%#lx)", hr);
+    /* SSML is parsed; <speak> needs version 1.0 and xml:lang (Wine's Windows-run test test_spvoice_ssml) */
+    hr = ISpVoice_Speak(v, L"<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-us'>x</speak>",
+                        SPF_IS_XML | SPF_PARSE_SSML, &stream);
+    CHECKF(hr == S_OK && g_nfrags == 1 && !wcscmp(g_frags[0].text, L"x"), "SSML is parsed (%#lx)", hr);
     hr = ISpVoice_Speak(v, L"<speak>x</speak>", SPF_IS_XML | SPF_PARSE_SSML, &stream);
-    CHECKF(hr == E_NOTIMPL, "SSML is not parsed (%#lx)", hr);
+    CHECKF(hr == (HRESULT)0x80045003, "SSML <speak> without version is SPERR_UNSUPPORTED_FORMAT (%#lx)", hr);
+    /* neither SPF_IS_XML nor SPF_IS_NOT_XML: markup is detected (test_spvoice_ssml "XML and SSML autodetection") */
     g_spoken_n = 0;
     hr = ISpVoice_Speak(v, L"<volume level=\"9\">plain</volume>", 0, &stream);
     calls = g_spoken_n;
+    CHECKF(hr == S_OK && calls == 1 && g_nfrags == 1 && !wcscmp(g_frags[0].text, L"plain") && g_frags[0].vol == 9,
+           "without the XML flags markup is detected (%#lx)", hr);
+    g_spoken_n = 0;
+    hr = ISpVoice_Speak(v, L"<volume level=\"9\">plain</volume>", SPF_IS_NOT_XML, &stream);
+    calls = g_spoken_n;
     CHECKF(hr == S_OK && calls == 1 && g_nfrags == 1 && !wcscmp(g_frags[0].text, L"<volume level=\"9\">plain</volume>") && g_frags[0].vol == 100,
-           "without the XML flags the tags are spoken as text (%#lx)", hr);
+           "with SPF_IS_NOT_XML the tags are spoken as text (%#lx)", hr);
 
     /* through a stream */
     {
