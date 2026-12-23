@@ -44,6 +44,14 @@ cp "$T/probe.exe" "$C/"
 yes_no() { if [ "$1" = 1 ]; then pass "$2"; else fail "$2${3:+ ($3)}"; fi; }
 wait_line() { i=0; while ! tr -d '\r' < "$1" | grep -q "$2" && [ $i -lt 200 ]; do sleep 0.1; i=$((i + 1)); done; tr -d '\r' < "$1" | grep -q "$2"; }
 lines() { tr -d '\r' < "$1" | grep -c "$2"; }
+# a window started from outside opens behind the one in front (the foreground lock) and the
+# gate's display has no window manager to give it the focus: a click in it brings it forward
+# and gives it the keyboard, as a person does (Wine 12 takes the X focus alone for no activation)
+bring_forward() {
+    eval "$(xdotool getwindowgeometry --shell "$1")"
+    xdotool mousemove $(( X + WIDTH / 2 )) $(( Y + HEIGHT / 2 )) click 1
+    sleep 0.5
+}
 
 timeout -s KILL 200 "$WINE" 'C:\probe.exe' hook > "$T/hook" 2>/dev/null & HP=$!
 wait_line "$T/hook" "^hook_ready=1" || { fail "the shell hook window"; cat "$T/hook"; exit 1; }
@@ -53,7 +61,7 @@ pass "a shell hook window in its own process"
 timeout -s KILL 200 "$WINE" 'C:\probe.exe' target > "$T/target" 2>/dev/null & TP=$!
 wait_line "$T/target" "^target_ready=1" || { fail "the target window"; exit 1; }
 WID=$(xdotool search --sync --name '^sgappcmd-target$' | head -n 1)
-xdotool windowactivate --sync "$WID" 2>/dev/null || xdotool windowfocus --sync "$WID"
+bring_forward "$WID"
 sleep 1
 for k in XF86AudioPlay XF86AudioNext XF86AudioPause XF86AudioPrev XF86AudioStop XF86Calculator XF86MyComputer; do
     xdotool key --clearmodifiers "$k"; sleep 0.4
@@ -82,7 +90,7 @@ for mode in eat handle; do
     eval "P_$mode=\$!"
     wait_line "$T/$mode" "^target_ready=1" || { fail "the $mode window"; exit 1; }
     WID=$(xdotool search --sync --name "^sgappcmd-$mode\$" | head -n 1)
-    xdotool windowactivate --sync "$WID" 2>/dev/null || xdotool windowfocus --sync "$WID"
+    bring_forward "$WID"
     sleep 1
     xdotool key --clearmodifiers XF86AudioPlay; sleep 0.4; xdotool key --clearmodifiers XF86AudioNext
     sleep 1.5

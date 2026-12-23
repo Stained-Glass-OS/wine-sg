@@ -78,7 +78,8 @@ int main( int argc, char **argv )
         cls.lpfnWndProc = target_proc;
         cls.lpszClassName = L"sgappcmd_target";
         RegisterClassW( &cls );
-        hwnd = CreateWindowW( cls.lpszClassName, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 300, 200,
+        /* each window a place of its own, so the gate's click finds it */
+        hwnd = CreateWindowW( cls.lpszClassName, title, WS_OVERLAPPEDWINDOW | WS_VISIBLE, eat ? 450 : 100, handle ? 400 : 100, 300, 200,
                               NULL, NULL, NULL, NULL );
         SetForegroundWindow( hwnd );
         SetFocus( hwnd );
