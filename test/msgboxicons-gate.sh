@@ -50,8 +50,13 @@ T=$(mktemp -d /var/tmp/sg-msgboxicons.XXXXXX)
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINESERVER
 cleanup() { "$WINESERVER" -k 2>/dev/null; [ -n "$XP" ] && kill "$XP" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT INT TERM
-for m in "$MINGW:64" "$MINGW32:32"; do
-    TMPDIR=/var/tmp "${m%:*}" -municode -O2 -o "$T/probe${m#*:}.exe" "$HERE/msgboxicons-probe.c" -luser32 -lgdi32 ||
+# TaskDialogIndirect is a Common Controls 6 export only (as on Windows; Wine 12 splits comctl32 5/6):
+# the probe asks for version 6 in its manifest
+for m in "$MINGW:64:x86_64" "$MINGW32:32:i686"; do
+    cc=${m%%:*}; b=${m#*:}; b=${b%%:*}
+    printf '1 24 "%s"\n' "$HERE/theme-gallery.manifest" > "$T/m$b.rc"
+    "${m##*:}-w64-mingw32-windres" "$T/m$b.rc" -O coff -o "$T/m$b.o" || { fail "manifest did not build"; exit 1; }
+    TMPDIR=/var/tmp "$cc" -municode -O2 -o "$T/probe$b.exe" "$HERE/msgboxicons-probe.c" "$T/m$b.o" -luser32 -lgdi32 ||
         { fail "probe did not build"; exit 1; }
 done
 GUI=""
