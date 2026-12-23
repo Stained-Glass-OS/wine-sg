@@ -12,7 +12,9 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/msvcp-codecvt-utf-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutant: SG_MUTANT_CODECVT_NO_MAXCODE (msvcp90/locale.c).
+# Expected values: Microsoft STL (stl/inc/xlocale), the source of msvcp140.
+# Mutants: SG_MUTANT_CODECVT_NO_MAXCODE, SG_MUTANT_CODECVT_PARTIAL_FROM_START
+# (msvcp90/locale.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

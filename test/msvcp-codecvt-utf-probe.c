@@ -1,7 +1,12 @@
 /* Probe for patches/sg/4503: codecvt<char16_t, char, _Mbstatet> and
  * codecvt<char32_t, char, _Mbstatet> (UTF-8 <-> UTF-16 / UTF-32) of the DLL
  * named on the command line (msvcp140, msvcp_win). Table driven; lines
- * "ok"/"FAIL", last "RESULT: PASS|FAIL". */
+ * "ok"/"FAIL", last "RESULT: PASS|FAIL". The expected values are what
+ * Microsoft's STL does (stl/inc/xlocale, the source msvcp140 is built
+ * from; Wine's Windows-run msvcp140 tests agree where they overlap): no
+ * overlong/surrogate checks, char16 out() has no maximum code, the result
+ * is partial only when nothing (char32) or the last character (char16 in)
+ * could not be converted, char16 unshift is ok, char32's noconv. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -91,7 +96,7 @@ static const struct
     ULONG max_code; int mode;
     const char *src; int src_len;
     unsigned int out_room;
-    int ret, used;                 /* result, bytes consumed */
+    int ret, used;                 /* result, bytes consumed (char16; char32 differs where noted) */
     unsigned int expect16[6], expect32[6], expect_count16, expect_count32;
 } in_tests[] =
 {
@@ -100,12 +105,12 @@ static const struct
     {"a byte order mark is consumed", 0x10ffff, consume_header, "\xef\xbb\xbf" "A", 4, 8, OK, 4, {0x41}, {0x41}, 1, 1},
     {"a byte order mark is a character without consume_header", 0x10ffff, 0, "\xef\xbb\xbf" "A", 4, 8, OK, 4,
         {0xfeff, 0x41}, {0xfeff, 0x41}, 2, 2},
-    {"an incomplete sequence is partial", 0x10ffff, 0, "A\xe2\x82", 3, 8, PARTIAL, 1, {0x41}, {0x41}, 1, 1},
-    {"an overlong form is an error", 0x10ffff, 0, "\xc0\x80", 2, 8, ERR, 0, {0}, {0}, 0, 0},
-    {"an encoded surrogate is an error", 0x10ffff, 0, "\xed\xa0\x80", 3, 8, ERR, 0, {0}, {0}, 0, 0},
-    {"a stray continuation byte is an error", 0x10ffff, 0, "A\x80", 2, 8, ERR, 1, {0x41}, {0x41}, 1, 1},
-    {"past the maximum code", 0xff, 0, "\xc3\xa9\xe2\x82\xac", 5, 8, ERR, 2, {0xe9}, {0xe9}, 1, 1},
-    {"no room for the second half of a pair", 0x10ffff, 0, "\xf0\x9f\x98\x80", 4, 1, PARTIAL, 0, {0}, {0x1f600}, 0, 1},
+    {"an incomplete last sequence is partial (char32: ok)", 0x10ffff, 0, "A\xe2\x82", 3, 8, PARTIAL, 1, {0x41}, {0x41}, 1, 1},
+    {"an overlong form decodes", 0x10ffff, 0, "\xc0\x80", 2, 8, OK, 2, {0}, {0}, 1, 1},
+    {"an encoded surrogate decodes", 0x10ffff, 0, "\xed\xa0\x80", 3, 8, OK, 3, {0xd800}, {0xd800}, 1, 1},
+    {"a stray continuation byte is an error past it", 0x10ffff, 0, "A\x80", 2, 8, ERR, 2, {0x41}, {0x41}, 1, 1},
+    {"past the maximum code (after decoding it)", 0xff, 0, "\xc3\xa9\xe2\x82\xac", 5, 8, ERR, 5, {0xe9}, {0xe9}, 1, 1},
+    {"no room for the second half of a pair: the first half", 0x10ffff, 0, "\xf0\x9f\x98\x80", 4, 1, OK, 3, {0xd83d}, {0x1f600}, 1, 1},
 };
 
 static void test_facet(struct facet_funcs *f)
@@ -126,6 +131,7 @@ static void test_facet(struct facet_funcs *f)
         int want_ret = in_tests[i].ret, want_used = in_tests[i].used, same = 1;
 
         if (f->size == 4 && i == ARRAYSIZE(in_tests) - 1) { want_ret = OK; want_used = 4; }  /* one char32_t fits */
+        if (f->size == 4 && i == 3) want_ret = OK;  /* char32 in: partial only when nothing was converted */
         f->ctor_mode(obj, locinfo, in_tests[i].max_code, in_tests[i].mode, 0);
         memset(&state, 0, sizeof(state));
         memset(buf, 0xcc, sizeof(buf));
@@ -154,7 +160,7 @@ static void test_facet(struct facet_funcs *f)
               "%s out: all characters (ret %d, %d bytes)", f->name, ret, (int)(byte_next - bytes));
         memset(&state, 0, sizeof(state));
         ret = f->out(obj, &state, src, (const char *)src + n * f->size, &wfrom_next, bytes, bytes + 5, &byte_next);
-        check(ret == PARTIAL && byte_next - bytes == 3 && (const char *)wfrom_next - (const char *)src == 2 * f->size,
+        check(ret == OK && byte_next - bytes == 3 && (const char *)wfrom_next - (const char *)src == 2 * f->size,
               "%s out: no room for the euro sign (ret %d, %d bytes)", f->name, ret, (int)(byte_next - bytes));
     }
     if (f->size == 2)
@@ -163,11 +169,15 @@ static void test_facet(struct facet_funcs *f)
 
         memset(&state, 0, sizeof(state));
         ret = f->out(obj, &state, high_end, high_end + 2, &wfrom_next, bytes, bytes + sizeof(bytes), &byte_next);
-        check(ret == PARTIAL && wfrom_next == high_end + 1 && byte_next - bytes == 1,
-              "char16 out: a high surrogate at the end waits for the rest (ret %d)", ret);
+        check(ret == OK && wfrom_next == high_end + 2 && byte_next - bytes == 2 && (unsigned char)bytes[1] == 0xf0
+              && state.wchar == (0xd83d - 0xd800 + 0x40),
+              "char16 out: a high surrogate at the end writes its first byte, the state keeps the rest (ret %d)", ret);
+        ret = f->unshift(obj, &state, bytes, bytes + 4, &byte_next);
+        check(ret == ERR && byte_next == bytes, "char16 unshift with a first half pending is an error (ret %d)", ret);
         memset(&state, 0, sizeof(state));
         ret = f->out(obj, &state, low, low + 2, &wfrom_next, bytes, bytes + sizeof(bytes), &byte_next);
-        check(ret == ERR && wfrom_next == low, "char16 out: a lone low surrogate is an error (ret %d)", ret);
+        check(ret == OK && wfrom_next == low + 2 && byte_next - bytes == 4 && !memcmp(bytes, "\xed\xb8\x80" "A", 4),
+              "char16 out: a lone low surrogate is written as it is (ret %d)", ret);
     }
     else
     {
@@ -188,7 +198,10 @@ static void test_facet(struct facet_funcs *f)
 
         memset(&state, 0, sizeof(state));
         ret = f->out(obj, &state, src, (const char *)src + 2 * f->size, &wfrom_next, bytes, bytes + sizeof(bytes), &byte_next);
-        check(ret == ERR && byte_next - bytes == 1, "%s out: past the maximum code (ret %d)", f->name, ret);
+        if (f->size == 4)
+            check(ret == ERR && byte_next - bytes == 1, "%s out: past the maximum code (ret %d)", f->name, ret);
+        else  /* the STL's char16 out() does not look at the maximum code */
+            check(ret == OK && byte_next - bytes == 3, "%s out: no maximum code (ret %d)", f->name, ret);
     }
     f->dtor(obj);
 
@@ -211,13 +224,13 @@ static void test_facet(struct facet_funcs *f)
     f->ctor_refs(obj, 0);
     memset(&state, 0, sizeof(state));
     ret = f->length(obj, &state, "A\xc3\xa9\xf0\x9f\x98\x80" "B", "A\xc3\xa9\xf0\x9f\x98\x80" "B" + 8, 3);
-    check(ret == (f->size == 2 ? 3 : 7), "%s length of 3 characters: %d", f->name, ret);
-    check(encoding(obj) == 0, "%s encoding: %d", f->name, encoding(obj));
+    check(ret == (f->size == 2 ? 6 : 7), "%s length of 3 characters: %d", f->name, ret);
+    check(encoding(obj) == (f->size == 2 ? 0 : -1), "%s encoding: %d", f->name, encoding(obj));
     check(!always_noconv(obj), "%s always_noconv", f->name);
-    check(max_length(obj) >= 4, "%s max_length: %d", f->name, max_length(obj));
+    check(max_length(obj) == 9, "%s max_length: %d", f->name, max_length(obj));
     memset(&state, 0, sizeof(state));
     ret = f->unshift(obj, &state, bytes, bytes + 4, &byte_next);
-    check(ret == NOCONV && byte_next == bytes, "%s unshift: %d", f->name, ret);
+    check(ret == (f->size == 2 ? OK : NOCONV) && byte_next == bytes, "%s unshift: %d", f->name, ret);
     memset(&state, 0, sizeof(state));
     memset(buf, 0, sizeof(buf));
     ret = f->in(obj, &state, "\xef\xbb\xbf" "A", "\xef\xbb\xbf" "A" + 4, &from_next, buf, (char *)buf + 4 * f->size, &to_next);
