@@ -29,6 +29,8 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 RC=0
 for p in p64 p32; do
     for case in forwards complex "cpperror msvcp110" "cpperror msvcp120"; do
+        # "complex" is msvcp70's, which is 32-bit only, as Windows x64 never had it (Wine 12: upstream e8aa35c414)
+        [ "$p:$case" = p64:complex ] && continue
         out=$(cd "$T" && timeout -s KILL 120 "$WINE" "$T/$p.exe" $case 2>/dev/null </dev/null | tr -d '\r')
         if printf '%s\n' "$out" | grep -qx 'RESULT: PASS'; then echo "ok   $p $case"
         else echo "FAIL $p $case"; printf '%s\n' "$out" | grep -v '^ok'; RC=1; fi
