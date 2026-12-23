@@ -83,6 +83,11 @@ static void run_probe(DRIVER_OBJECT *driver)
 
     old_pnp = driver->MajorFunction[IRP_MJ_PNP];
     driver->MajorFunction[IRP_MJ_PNP] = probe_pnp;
+    /* a device that is no PDO: STATUS_INVALID_DEVICE_REQUEST (Microsoft's IoRegisterDeviceInterface docs; Wine 12) */
+    status = IoRegisterDeviceInterface(sg_device, &probe_class, NULL, &name);
+    check(status == STATUS_INVALID_DEVICE_REQUEST, "not a PDO: IoRegisterDeviceInterface %#lx", status);
+    /* the probe then stands in for a bus driver: its device is the enumerated child, it answers IRP_MN_QUERY_ID */
+    sg_device->Flags |= DO_BUS_ENUMERATED_DEVICE;
     status = IoRegisterDeviceInterface(sg_device, &probe_class, NULL, &name);
     check(!status, "IoRegisterDeviceInterface %#lx", status);
     if (!status)
