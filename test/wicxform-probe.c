@@ -112,12 +112,12 @@ static const struct orient orients[] = {
     {"Rotate270", WICBitmapTransformRotate270, 2, 3, "362514"},
     {"FlipHorizontal", WICBitmapTransformFlipHorizontal, 3, 2, "321654"},
     {"FlipVertical", WICBitmapTransformFlipVertical, 3, 2, "456123"},
-    {"Rotate90+FlipH", WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal, 2, 3, "142536"},
-    {"Rotate90+FlipV", WICBitmapTransformRotate90 | WICBitmapTransformFlipVertical, 2, 3, "635241"},
+    {"Rotate90+FlipH", WICBitmapTransformRotate90 | WICBitmapTransformFlipHorizontal, 2, 3, "635241"},
+    {"Rotate90+FlipV", WICBitmapTransformRotate90 | WICBitmapTransformFlipVertical, 2, 3, "142536"},
     {"Rotate180+FlipH", WICBitmapTransformRotate180 | WICBitmapTransformFlipHorizontal, 3, 2, "456123"},
     {"Rotate180+FlipV", WICBitmapTransformRotate180 | WICBitmapTransformFlipVertical, 3, 2, "321654"},
-    {"Rotate270+FlipH", WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal, 2, 3, "635241"},
-    {"Rotate270+FlipV", WICBitmapTransformRotate270 | WICBitmapTransformFlipVertical, 2, 3, "142536"},
+    {"Rotate270+FlipH", WICBitmapTransformRotate270 | WICBitmapTransformFlipHorizontal, 2, 3, "142536"},
+    {"Rotate270+FlipV", WICBitmapTransformRotate270 | WICBitmapTransformFlipVertical, 2, 3, "635241"},
     {"FlipH+FlipV", WICBitmapTransformFlipHorizontal | WICBitmapTransformFlipVertical, 3, 2, "654321"},
 };
 
@@ -133,13 +133,13 @@ static IWICBitmapFlipRotator *make_rotator(IWICBitmapSource *src, WICBitmapTrans
 }
 
 /* the destination pixel (dx, dy) of an orientation, computed from first principles for
- * the byte oriented formats: rotate clockwise first, then flip the rotated image */
+ * the byte oriented formats: the source is flipped first, then rotated clockwise (Windows:
+ * Wine's Windows-run windowscodecs test test_FlipRotator, Rotate90|FlipHorizontal of
+ * 123/456 is 63/52/41) */
 static void src_pos(WICBitmapTransformOptions opt, UINT sw, UINT sh, UINT dx, UINT dy, UINT *sx, UINT *sy)
 {
-    UINT rot = opt & 3, dw = (rot & 1) ? sh : sw, dh = (rot & 1) ? sw : sh;
+    UINT rot = opt & 3;
 
-    if (opt & WICBitmapTransformFlipHorizontal) dx = dw - 1 - dx;
-    if (opt & WICBitmapTransformFlipVertical) dy = dh - 1 - dy;
     switch (rot)
     {
     case 0: *sx = dx; *sy = dy; break;
@@ -147,6 +147,8 @@ static void src_pos(WICBitmapTransformOptions opt, UINT sw, UINT sh, UINT dx, UI
     case 2: *sx = sw - 1 - dx; *sy = sh - 1 - dy; break;
     default: *sx = sw - 1 - dy; *sy = dx; break;
     }
+    if (opt & WICBitmapTransformFlipHorizontal) *sx = sw - 1 - *sx;
+    if (opt & WICBitmapTransformFlipVertical) *sy = sh - 1 - *sy;
 }
 
 static void test_orientations(void)
