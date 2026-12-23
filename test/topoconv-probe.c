@@ -9,9 +9,15 @@
  * reader's pipeline does, the output types now carry what the processor's input type says (frame
  * rate, stride, all samples independent...).
  *
- * The probe writes an RGB24 AVI (2 s, 10 fps), resolves source -> EVR with the topology loader
- * (expect: resolved, a video processor between, its output type uncompressed), then plays it in a
- * media session to MESessionEnded.
+ * Wine 12 (as Windows, Windows-run mf topology tests): the converter is the color converter unless
+ * MF_TOPOLOGY_ENABLE_XVP_FOR_PLAYBACK asks for the video processor, and it writes into the EVR's own
+ * samples, which have no contiguous buffer (E_NOTIMPL, as on Windows). The color converter is
+ * registered for the DMO RGB subtypes (as Windows), so an MF RGB24 stream finds no converter on
+ * Windows either; the probe uses I420, the form a decoder hands out.
+ *
+ * The probe writes an uncompressed I420 AVI (2 s, 10 fps), resolves source -> EVR with the topology
+ * loader (expect: resolved, one converter between, its output type uncompressed), then plays it in
+ * a media session to MESessionEnded.
  *
  * Prints name=value lines; see test/topoconv-gate.sh.
  *
@@ -48,8 +54,8 @@ static void putcc(BYTE **p, const char *cc) { memcpy(*p, cc, 4); *p += 4; }
 
 static BOOL write_avi(const char *path)
 {
-    static BYTE file[FRAMES * (W * H * 3 + 8) + 4096];
-    DWORD frame_size = W * H * 3;
+    static BYTE file[FRAMES * (W * H * 3 / 2 + 8) + 4096];
+    DWORD frame_size = W * H * 3 / 2;
     BYTE *p = file, *riff_size, *hdrl_size, *strl_size, *movi_size, *movi, *frames[FRAMES];
     DWORD written;
     HANDLE h;
@@ -63,13 +69,13 @@ static BOOL write_avi(const char *path)
     put32(&p, W); put32(&p, H); put32(&p, 0); put32(&p, 0); put32(&p, 0); put32(&p, 0);
     putcc(&p, "LIST"); strl_size = p; put32(&p, 0); putcc(&p, "strl");
     putcc(&p, "strh"); put32(&p, 56);
-    putcc(&p, "vids"); put32(&p, 0); put32(&p, 0); put16(&p, 0); put16(&p, 0); put32(&p, 0);
+    putcc(&p, "vids"); putcc(&p, "I420"); put32(&p, 0); put16(&p, 0); put16(&p, 0); put32(&p, 0);
     put32(&p, 1); put32(&p, RATE); put32(&p, 0); put32(&p, FRAMES); put32(&p, frame_size);
     put32(&p, 0xffffffff); put32(&p, 0);
     put16(&p, 0); put16(&p, 0); put16(&p, W); put16(&p, H);
     putcc(&p, "strf"); put32(&p, 40);
-    put32(&p, 40); put32(&p, W); put32(&p, H); put16(&p, 1); put16(&p, 24);
-    put32(&p, BI_RGB); put32(&p, frame_size); put32(&p, 0); put32(&p, 0); put32(&p, 0); put32(&p, 0);
+    put32(&p, 40); put32(&p, W); put32(&p, H); put16(&p, 1); put16(&p, 12);
+    put32(&p, MAKEFOURCC('I', '4', '2', '0')); put32(&p, frame_size); put32(&p, 0); put32(&p, 0); put32(&p, 0); put32(&p, 0);
     *(DWORD *)strl_size = p - strl_size - 4;
     *(DWORD *)hdrl_size = p - hdrl_size - 4;
     putcc(&p, "LIST"); movi_size = p; put32(&p, 0); movi = p; putcc(&p, "movi");
@@ -77,7 +83,8 @@ static BOOL write_avi(const char *path)
     {
         frames[f] = p;
         putcc(&p, "00db"); put32(&p, frame_size);
-        for (i = 0; i < W * H; i++) { *p++ = (BYTE)(f * 12); *p++ = (BYTE)(i % W * 4); *p++ = (BYTE)(i / W * 5); }
+        for (i = 0; i < W * H; i++) *p++ = (BYTE)(16 + (i % W * 3 + f * 9) % 220);   /* Y */
+        for (i = 0; i < W * H / 2; i++) *p++ = (BYTE)(128 + (i < W * H / 4 ? f * 4 : -f * 4));   /* U, V */
     }
     *(DWORD *)movi_size = p - movi_size - 4;
     putcc(&p, "idx1"); put32(&p, FRAMES * 16);
@@ -176,11 +183,11 @@ int main(void)
 
     CoInitializeEx(NULL, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION, 0);
-    say("write", write_avi("C:\\rgb24.avi"), "RGB24 AVI written");
+    say("write", write_avi("C:\\i420.avi"), "I420 AVI written");
     hwnd = make_window();
 
     MFCreateSourceResolver(&resolver);
-    hr = IMFSourceResolver_CreateObjectFromURL(resolver, L"C:\\rgb24.avi", MF_RESOLUTION_MEDIASOURCE, NULL, &type, &obj);
+    hr = IMFSourceResolver_CreateObjectFromURL(resolver, L"C:\\i420.avi", MF_RESOLUTION_MEDIASOURCE, NULL, &type, &obj);
     say("source", SUCCEEDED(hr), "media source %#lx", hr);
     if (FAILED(hr)) goto done;
     IUnknown_QueryInterface(obj, &IID_IMFMediaSource, (void **)&src);
