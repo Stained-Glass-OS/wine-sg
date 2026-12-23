@@ -11,11 +11,15 @@
 # decoded, as I420 or RGB). The types now carry the processor's input type's
 # attributes, as the source reader's pipeline gives them.
 #
-# The probe (test/topoconv-probe.c) writes an RGB24 AVI, resolves source -> EVR
-# with the topology loader (resolved, one converter, its output uncompressed),
-# then plays it in a media session to MESessionEnded.
+# Wine 12: the converter is the color converter (Windows' default; the video processor only with
+# MF_TOPOLOGY_ENABLE_XVP_FOR_PLAYBACK), writing into the EVR's samples, which have no contiguous
+# buffer: it failed every ProcessOutput and the session never ended (colorcnv, 9414 re-port).
+# The probe (test/topoconv-probe.c) writes an uncompressed I420 AVI (a decoder's output form; the
+# color converter is registered for the DMO RGB subtypes, as on Windows, so MF RGB24 has no
+# converter), resolves source -> EVR with the topology loader (resolved, one converter, its output
+# uncompressed), then plays it in a media session to MESessionEnded.
 #   WINE=/opt/wine-sg/bin/wine test/topoconv-gate.sh
-# Mutant: SG_MUTANT_TOPO_BARE_OUTPUT_TYPES (mf topology_loader.c)
+# Mutant: SG_MUTANT_EVR_SAMPLE_NO_BUFFER (colorcnv color_converter.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
