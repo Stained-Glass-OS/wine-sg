@@ -9,7 +9,7 @@
 #  - a folder moved to a new name there, and one moved into a folder there: all of it arrives (a nested
 #    folder, an empty one, a hidden file), the source is gone, the operation reports success;
 #  - a folder moved within one filesystem is still a rename (the same inode).
-#   WINE=/opt/wine-sg/bin/wine test/shmovedir-gate.sh   (mutant SG_MUTANT_SHMOVE_NO_COPY, shell32 shlfileop.c)
+#   WINE=/opt/wine-sg/bin/wine test/shmovedir-gate.sh   (mutant SG_MUTANT_SHMOVE_NO_RENAME, shell32 shlfileop.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
