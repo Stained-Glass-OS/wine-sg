@@ -1,6 +1,6 @@
 /* Probe for patches/sg/5219: wglShareLists on contexts of memory (bitmap) DCs, which the software
  * renderer serves: a display list made in the first context exists in the second after sharing and
- * not before; sharing with the destination current is refused.  Table driven;
+ * not before; sharing with the destination current works (as Windows).  Table driven;
  * last line "RESULT: PASS|FAIL". */
 #include <windows.h>
 #include <stdio.h>
@@ -67,10 +67,12 @@ int main(void)
     check(!pglIsList(list), "not shared: the list is not there");
     wglMakeCurrent(NULL, NULL);
 
-    /* shared with the destination current: refused */
+    /* shared with the destination current: Windows shares anyway (Wine's Windows-run opengl32 test
+       test_sharelists, dest_current=1: wglShareLists succeeds and the current state is kept) */
     wglMakeCurrent(dc2, rc2);
     ret = wglShareLists(rc1, rc2);
-    check(!ret, "the destination is current: refused (%d)", ret);
+    check(ret, "the destination is current: shared too (%d)", ret);
+    check(pglIsList(list), "the current destination sees the list");
     wglMakeCurrent(NULL, NULL);
 
     ret = wglShareLists(rc1, rc3);
