@@ -8,9 +8,10 @@
 # ImageScan Pro 490i's library said "not connected".
 #
 #   WINE=/opt/wine-sg/bin/wine test/stiinf-gate.sh
-# Mutation: -DSG_MUTANT_NONEEDS (Include/Needs ignored): service, fromneeds
-# and plainneeded fail; -DSG_MUTANT_NOSTI (no class directives): devicetype,
-# twainds and event fail.
+# Mutation: -DSG_MUTANT_NONEEDS (Include/Needs ignored): service and fromneeds
+# fail; -DSG_MUTANT_SETUP_SECTION_NEEDS (SetupInstallFromInfSection follows
+# Needs, Wine 12): plainneeded fails; -DSG_MUTANT_NOSTI (no class directives):
+# devicetype, twainds and event fail.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -109,5 +110,8 @@ v() { printf '%s\n' "$out" | sed -n "s/^$1=//p"; }
 [ "$(v event)" = "Scan button" ] && [ "$(v eventguid)" = "{a6c5a715-8c6e-11d2-977a-0000f87a926f}" ] &&
     pass "Events\\ScanButton" || fail "event: '$(v event)' '$(v eventguid)'"
 [ "$(v plain)" = 1 ] && [ "$(v plainown)" = yes ] && pass "a plain section installs" || fail "plain: $(v plain) '$(v plainown)'"
-[ "$(v plainneeded)" = yes ] && pass "and the section it Needs, first" || fail "plain Needs: '$(v plainneeded)'"
+# SetupInstallFromInfSection itself follows no Needs (Wine's Windows-run setupapi test_needs; Wine 12):
+# only the device installer and InstallHinfSection do
+[ -z "$(v plainneeded)" ] && pass "but not the section it Needs (SetupInstallFromInfSection, as on Windows)" ||
+    fail "plain Needs followed by SetupInstallFromInfSection: '$(v plainneeded)'"
 exit $RC

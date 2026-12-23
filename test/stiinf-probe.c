@@ -8,7 +8,8 @@
  * usbscan driver), and it has the class's SubClass/DeviceType/DeviceData/
  * Events lines. The probe installs it on a root-enumerated device and prints
  * what the driver key and the device got, then installs a plain section that
- * Needs another (an Include'd INF's) and prints its values. */
+ * Needs another (an Include'd INF's) with SetupInstallFromInfSection, which
+ * (as on Windows) does not install what it Needs, and prints its values. */
 #include <windows.h>
 #include <setupapi.h>
 #include <stdio.h>
