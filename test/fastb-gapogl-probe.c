@@ -25,7 +25,9 @@ static int has_ext(const char *list, const char *name)
 
 int main(void)
 {
-    static const char *withheld[] = { "GL_ARB_buffer_storage", "GL_IBM_vertex_array_lists", "GL_INTEL_parallel_arrays",
+    /* GL_ARB_buffer_storage is not here: Wine 12 maps buffers persistently for 32-bit clients (Mesa's client-pointer
+     * mapping, a Vulkan device or pinned memory) and withholds it only without one, as Windows offers it */
+    static const char *withheld[] = { "GL_IBM_vertex_array_lists", "GL_INTEL_parallel_arrays",
         "GL_SUN_triangle_list", "GL_ATI_map_object_buffer", "GL_INTEL_map_texture", "GL_ARB_cl_event",
         "GL_EXT_x11_sync_object", "GL_NV_draw_vulkan_image" };
     PFNGLVERTEXATTRIBPOINTERPROC p_glVertexAttribPointer;

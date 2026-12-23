@@ -46,9 +46,6 @@ static IInkStrokeDisp *mkstroke(IInkDisp *ink, const LONG *pts, int n)
 
 int main(void)
 {
-    typedef HRESULT (WINAPI *gco)(REFCLSID, REFIID, void **);
-    HMODULE mod;
-    gco get;
     IClassFactory *cf = NULL;
     IInkDisp *ink = NULL, *ink2 = NULL;
     IInkStrokes *strokes = NULL, *hits = NULL;
@@ -68,11 +65,8 @@ int main(void)
     BSTR bstr;
 
     OleInitialize(NULL);
-    mod = LoadLibraryA("inkobj.dll");
-    CHECK(mod != NULL);
-    get = (gco)GetProcAddress(mod, "DllGetClassObject");
-    CHECK(get != NULL);
-    OK(get(&clsid_inkdisp, &IID_IClassFactory, (void **)&cf));
+    /* inkobj.dll lives in Common Files\Microsoft Shared\Ink (Windows, wine.inf): through its registration */
+    OK(CoGetClassObject(&clsid_inkdisp, CLSCTX_INPROC_SERVER, NULL, &IID_IClassFactory, (void **)&cf));
     OK(IClassFactory_CreateInstance(cf, NULL, &IID_IInkDisp, (void **)&ink));
     VariantInit(&empty);
 
