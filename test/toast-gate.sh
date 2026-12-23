@@ -55,7 +55,9 @@ check 'manager=00000000'  "ToastNotificationManager activates"
 check 'factory=00000000'  "ToastNotification activates"
 check 'notifier=00000000' "a notifier for a program's AppUserModelID"
 check 'setting=0$'        "notifications are enabled"
-check 'template=<toast><visual><binding template="ToastText02"><text id="1"/><text id="2"/></binding></visual></toast>$' \
+# MSXML keeps an element's source form: <text id="1"></text> as loaded (Windows-run msxml3 domdoc test:
+# loadXML("<a></a>") gives back "<a></a>"; Wine 12's own msxml3), and Windows' template text is that form
+check 'template=<toast><visual><binding template="ToastText02"><text id="1"></text><text id="2"></text></binding></visual></toast>$' \
                           "GetTemplateContent: the ToastText02 template, as compact XML"
 check 'edited=<toast launch="from-body"><visual><binding template="ToastText02"><text id="1">Probe title</text><text id="2">A toast made from a template</text></binding></visual><actions><action content="Open" arguments="from-button"/></actions></toast>$' \
                           "the template edited through the DOM (text nodes, attributes, new elements)"
