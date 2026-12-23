@@ -93,7 +93,15 @@ static int popups(HWND *first)
         if (IsWindowVisible(hwnd)) { if (!*first) *first = hwnd; n++; }
     return n;
 }
-static void move(HWND hwnd, int x, int y) { SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y)); }
+/* the pointer rests there: the cursor over the island, as a person's would be (TrackMouseEvent's leave
+ * tracking posts WM_MOUSELEAVE at once when the cursor is elsewhere, as Windows does) */
+static void move(HWND hwnd, int x, int y)
+{
+    POINT pt = { x, y };
+    ClientToScreen(hwnd, &pt);
+    SetCursorPos(pt.x, pt.y);
+    SendMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+}
 
 int main(void)
 {
