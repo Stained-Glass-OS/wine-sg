@@ -47,6 +47,15 @@ static LRESULT CALLBACK parent_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* the pointer really over the item: TrackMouseEvent posts WM_MOUSELEAVE at once when the cursor is not
+ * in the window, as on Windows (Wine 12, a694af30fd); 10.0 waited, and the probe left the cursor elsewhere */
+static void point_at(HWND list, LPARAM at)
+{
+    POINT pt = { (short)LOWORD(at), (short)HIWORD(at) };
+    ClientToScreen(list, &pt);
+    SetCursorPos(pt.x, pt.y);
+}
+
 static void pump(void)
 {
     MSG msg;
@@ -85,6 +94,7 @@ int main(void)
 
     for (i = 0; i < ARRAY_SIZE(enders); i++)
     {
+        point_at(list, at);
         SendMessageW(list, WM_MOUSEMOVE, 0, at);
         SendMessageW(list, WM_MOUSEHOVER, 0, at);
         pump();
@@ -118,9 +128,11 @@ int main(void)
 
         ListView_GetItemRect(list, 1, &r2, LVIR_LABEL);
         at2 = MAKELPARAM((r2.left + r2.right) / 2, (r2.top + r2.bottom) / 2);
+        point_at(list, at);
         SendMessageW(list, WM_MOUSEMOVE, 0, at);
         SendMessageW(list, WM_MOUSEHOVER, 0, at);
         pump();
+        point_at(list, at2);
         SendMessageW(list, WM_MOUSEMOVE, 0, at2);
         SendMessageW(list, WM_MOUSEHOVER, 0, at2);
         pump();
