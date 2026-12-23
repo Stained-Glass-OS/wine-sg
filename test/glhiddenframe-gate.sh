@@ -8,7 +8,9 @@
 # compositor keeps a swap chain's last frame. Now the frame is copied again when the top-level is exposed.
 # The probe presents one red frame into a child window, hidden first, then (the control) shown first.
 #   WINE=/opt/wine-sg/bin/wine test/glhiddenframe-gate.sh   (SG_XDISPLAY=N to use Xvfb :N)
-# Mutant: SG_MUTANT_GL_NO_RESHOW (winex11 event.c).
+# Mutants: SG_MUTANT_GL_NO_RESHOW (winex11 event.c; on Wine 12 the frame also comes back through 1524's
+# flush-time reshow, so this probe no longer catches it), SG_MUTANT_GL_SHOW_DROPS (window.c),
+# SG_MUTANT_GL_HIDDEN_CLIP_EMPTY (init.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
