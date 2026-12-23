@@ -1,6 +1,6 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# wintab32 manager cursor settings (enable, button map, pressure marks/curves) and packet hooks via a fake tablet driver (patch 3652)
+# wintab32 manager cursor settings (enable, button map, pressure marks/curves) and packet hooks via a fake tablet (patch 3652): Wine 12 reaches the tablet through win32u (NtUserWintabDriverCall), so the probe points wintab32's import of NtUserMessageCall at the fake tablet's answers
 #
 #   WINE=/opt/wine-sg/bin/wine test/fastb-gapwintab-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)

@@ -1,4 +1,5 @@
-/* wintab32 manager cursor settings and packet hooks (patch 3652), driven through a fake tablet driver. */
+/* wintab32 manager cursor settings and packet hooks (patch 3652), driven through a fake tablet (Wine 12: its
+ * answers in place of win32u's NtUserMessageCall in wintab32's imports). */
 #include <windows.h>
 #include <stdio.h>
 
@@ -54,21 +55,43 @@ static int send_packet(UINT cursor, DWORD buttons, UINT np, UINT tp, PKT *out)
     return pWTPacketsGet(ctx, 8, out ? out : drain);
 }
 
-static void set_graphics_driver(const WCHAR *guidkey, const WCHAR *value, WCHAR *old, DWORD oldsize)
+/* point the module's import of DLL!NAME at FN; returns the old target */
+static void *patch_import(HMODULE mod, const char *dll, const char *name, void *fn)
 {
-    HKEY key;
-    DWORD size = oldsize;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, guidkey, 0, KEY_ALL_ACCESS, &key)) return;
-    if (old) RegQueryValueExW(key, L"GraphicsDriver", NULL, NULL, (BYTE *)old, &size);
-    RegSetValueExW(key, L"GraphicsDriver", 0, REG_SZ, (const BYTE *)value, (lstrlenW(value) + 1) * sizeof(WCHAR));
-    RegCloseKey(key);
+    IMAGE_DOS_HEADER *dos = (IMAGE_DOS_HEADER *)mod;
+    IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((BYTE *)mod + dos->e_lfanew);
+    IMAGE_DATA_DIRECTORY *dir = &nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    IMAGE_IMPORT_DESCRIPTOR *imp = (IMAGE_IMPORT_DESCRIPTOR *)((BYTE *)mod + dir->VirtualAddress);
+
+    if (!dir->VirtualAddress) return NULL;
+    for (; imp->Name; imp++)
+    {
+        IMAGE_THUNK_DATA *names, *iat;
+        if (lstrcmpiA((char *)mod + imp->Name, dll)) continue;
+        names = (IMAGE_THUNK_DATA *)((BYTE *)mod + (imp->OriginalFirstThunk ? imp->OriginalFirstThunk : imp->FirstThunk));
+        iat = (IMAGE_THUNK_DATA *)((BYTE *)mod + imp->FirstThunk);
+        for (; names->u1.AddressOfData; names++, iat++)
+        {
+            IMAGE_IMPORT_BY_NAME *by_name;
+            DWORD old;
+            void *prev;
+            if (IMAGE_SNAP_BY_ORDINAL(names->u1.Ordinal)) continue;
+            by_name = (IMAGE_IMPORT_BY_NAME *)((BYTE *)mod + names->u1.AddressOfData);
+            if (strcmp((char *)by_name->Name, name)) continue;
+            VirtualProtect(&iat->u1.Function, sizeof(void *), PAGE_READWRITE, &old);
+            prev = (void *)iat->u1.Function;
+            iat->u1.Function = (ULONG_PTR)fn;
+            VirtualProtect(&iat->u1.Function, sizeof(void *), old, &old);
+            return prev;
+        }
+    }
+    return NULL;
 }
 
 int main(void)
 {
     HMODULE wintab, fake;
-    WCHAR keyname[200], oldval[MAX_PATH] = L"", fakepath[MAX_PATH];
-    UINT atom;
+    WCHAR fakepath[MAX_PATH];
     HANDLE mgr, mgr2, h1, h2;
     PKT pk;
     LOGCTXA lc;
@@ -84,14 +107,15 @@ int main(void)
     GETF(FakeSetPacket); GETF(FakeDefaultWindow); GETF(FakeSetNext); GETF(FakeHook1Count); GETF(FakeHook2Count);
     GETF(FakeHook1Buttons);
 
-    /* point wintab32 at the fake driver only while it loads */
-    atom = HandleToULong(GetPropW(GetDesktopWindow(), L"__wine_display_device_guid"));
-    lstrcpyW(keyname, L"System\\CurrentControlSet\\Control\\Video\\{");
-    GlobalGetAtomNameW(atom, keyname + lstrlenW(keyname), 60);
-    lstrcatW(keyname, L"}\\0000");
-    set_graphics_driver(keyname, fakepath, oldval, sizeof(oldval));
+    /* Wine 12's wintab32 asks the tablet through win32u's NtUserMessageCall (NtUserWintabDriverCall):
+     * its import is pointed at the fake tablet's answers before the first tablet call */
     wintab = LoadLibraryA("wintab32.dll");
-    set_graphics_driver(keyname, oldval, NULL, 0);
+    if (wintab)
+    {
+        void *real = patch_import(wintab, "win32u.dll", "NtUserMessageCall", GetProcAddress(fake, "FakeMessageCall"));
+        check(real != NULL, "wintab32 imports NtUserMessageCall (the fake tablet answers)");
+        ((void (CDECL *)(void *))GetProcAddress(fake, "FakeSetRealMessageCall"))(real);
+    }
     if (!wintab) { printf("FAIL  wintab32.dll\nRESULT: FAIL\n"); return 1; }
 #define GET(n) p##n = (void *)GetProcAddress(wintab, #n)
     GET(WTMgrOpen); GET(WTMgrClose); GET(WTMgrCsrEnable); GET(WTMgrCsrButtonMap); GET(WTMgrCsrPressureBtnMarks);
