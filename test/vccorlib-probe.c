@@ -1,5 +1,6 @@
-/* vccorlib-probe.c: Wine's vccorlib140.dll (the C++/CX runtime, patches/sg/7009) as a C++/CX
- * program uses it.  The raisers must throw a C++ exception a "catch (Platform::Exception^ e)" block
+/* vccorlib-probe.c: Wine's vccorlib140.dll (the C++/CX runtime) as a C++/CX program uses it,
+ * through the names the real DLL exports (Wine 12's vccorlib140.spec mirrors its export list; Wine's
+ * Windows-run vccorlib140 test is the reference for the layouts).  The raisers must throw a C++ exception a "catch (Platform::Exception^ e)" block
  * takes: the catch matches by decorated type name, copies the handle (one more reference), reads
  * e->Message and e->HResult, and the thrown handle is released after the catch.  A vectored
  * handler sees each throw and does what the C++ runtime's catch does, then ends the thread.
@@ -12,24 +13,32 @@
 #include <roapi.h>
 
 typedef HRESULT (__cdecl *init_fn)(int);
-typedef HRESULT (__cdecl *factory_fn)(void *, GUID *, void **);
+typedef HRESULT (__stdcall *factory_fn)(void *, GUID *, void **);   /* YG on i386 */
 #ifdef _WIN64
 #define MEMBER __cdecl
 #define NAME(n64, n32) n64
+#define HANDLE_NAME(cls) ".PE$AAV" cls "@Platform@@"
 #else
-#define MEMBER __thiscall   /* member functions and the C++ runtime's copy/destroy calls */
+#define MEMBER __thiscall   /* thiscall members (Q$AAE/AAE) and the C++ runtime's copy/destroy calls */
 #define NAME(n64, n32) n32
+#define HANDLE_NAME(cls) ".P$AAV" cls "@Platform@@"   /* the 32-bit handle type names */
 #endif
-typedef HSTRING (MEMBER *message_fn)(void *);
-typedef HRESULT (MEMBER *hresult_fn)(void *);
-typedef void (__cdecl *raise_fn)(void);
-typedef void (__cdecl *raise_hr_fn)(HRESULT);
+/* Exception::Message is a cdecl member on i386 (Q$AAA) */
+typedef HSTRING (__cdecl *message_fn)(void *);
+typedef void (__stdcall *raise_fn)(void);          /* YG on i386 */
+typedef void (__stdcall *raise_hr_fn)(HRESULT);
 typedef void * (MEMBER *copy_fn)(void **, void **);
 typedef void (MEMBER *dtor_fn)(void **);
 typedef ULONG (__stdcall *addref_fn)(void *);
 
 static message_fn get_message;
-static hresult_fn get_hresult;
+
+/* e->HResult: vccorlib.h reads it from the object (no export for it): the hr of the exception's inner
+ * data after its four interfaces, as Wine's Windows-run vccorlib140 test (struct platform_exception) */
+static HRESULT get_hresult(void *handle)
+{
+    return *(HRESULT *)((char *)handle + 4 * sizeof(void *) + 4 * sizeof(void *));
+}
 
 struct type_info { const void *vtable; char *name; char mangled[64]; };
 struct catchable { UINT flags; int type_info; int off[3]; UINT size; int copy_ctor; };
@@ -67,6 +76,8 @@ static int catches(const struct table *t, char *base, const char *name, void *ob
         {
             if (c->flags & 1) memcpy(copy, obj, c->size);
             else ((copy_fn)(base + c->copy_ctor))(copy, obj);
+            /* CT_IsWinRTHandle (8): the C++ runtime's catch takes a reference of its own */
+            if ((c->flags & 8) && *copy) ((addref_fn)(*(void ***)*copy)[1])(*copy);
         }
         return 1;
     }
@@ -96,10 +107,10 @@ static LONG CALLBACK handler(EXCEPTION_POINTERS *ptrs)
         lstrcpynA(r.first, ((const struct type_info *)(base + c->type_info))->mangled, sizeof(r.first));
     }
     r.caught_by_specific = r.want && catches(t, base, r.want, object, NULL);
-    r.caught_by_comexception = catches(t, base, ".PE$AAVCOMException@Platform@@", object, NULL);
-    r.caught_by_object = catches(t, base, ".PE$AAVObject@Platform@@", object, NULL);
+    r.caught_by_comexception = catches(t, base, HANDLE_NAME("COMException"), object, NULL);
+    r.caught_by_object = catches(t, base, HANDLE_NAME("Object"), object, NULL);
     /* catch (Platform::Exception^ e) { e->Message; e->HResult; } */
-    r.caught_by_exception = catches(t, base, ".PE$AAVException@Platform@@", object, &handle);
+    r.caught_by_exception = catches(t, base, HANDLE_NAME("Exception"), object, &handle);
     if (r.caught_by_exception && handle)
     {
         r.ref_in_catch = refcount(handle);
@@ -109,7 +120,10 @@ static LONG CALLBACK handler(EXCEPTION_POINTERS *ptrs)
         WindowsDeleteString(msg);
         ((addref_fn)(*(void ***)handle)[2])(handle);   /* the catch's copy goes out of scope */
         ((addref_fn)(*(void ***)handle)[1])(handle);   /* keep it alive to look at it */
-        if (info->dtor) ((dtor_fn)(base + info->dtor))(object);   /* the exception object is destroyed */
+        /* the exception object is destroyed: TI_IsWinRT (16) = the handle is released (Wine's Windows-run
+         * vccorlib140 test: these throw infos have no destructor) */
+        if (info->flags & 16) ((addref_fn)(*(void ***)*object)[2])(*object);
+        else if (info->dtor) ((dtor_fn)(base + info->dtor))(object);
         r.ref_after_catch = ((addref_fn)(*(void ***)handle)[2])(handle);
     }
     ExitThread(0);
@@ -134,17 +148,22 @@ static void run(const char *key, LPTHREAD_START_ROUTINE fn, void *arg, const cha
 {
     HANDLE th;
     char msg[256];
+    WCHAR sys[256];
+    DWORD sys_len;
     memset(&r, 0, sizeof(r));
     r.want = want;
     th = CreateThread(NULL, 0, fn, arg, 0, NULL);
     WaitForSingleObject(th, 10000);
     CloseHandle(th);
     WideCharToMultiByte(CP_ACP, 0, r.message, -1, msg, sizeof(msg), NULL, NULL);
+    /* e->Message is FormatMessage's text for the error, and nothing when the system has none (Wine's
+     * Windows-run vccorlib140 test) */
+    sys_len = FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM, NULL, want_hr, 0, sys, ARRAYSIZE(sys), NULL);
     printf("%s_thrown=%d %s_cxx=%d %s_type=%d %s_catch_exception=%d %s_catch_com=%d %s_catch_object=%d "
            "%s_hr=%d %s_message=%d %s_ref_in_catch=%lu %s_released=%d\n",
            key, r.seen, key, r.magic_ok, key, r.caught_by_specific, key, r.caught_by_exception,
            key, r.caught_by_comexception, key, r.caught_by_object, key, r.hr == want_hr,
-           key, r.message[0] != 0, key, r.ref_in_catch, key, r.ref_after_catch == 0);
+           key, sys_len ? !wcscmp(r.message, sys) : !r.message[0], key, r.ref_in_catch, key, r.ref_after_catch == 0);
     printf("%s_first=%s %s_text=%s\n", key, r.first, key, msg);
 }
 
@@ -195,8 +214,8 @@ static void heap_tests(HMODULE mod)
     void * (__cdecl *alloc_rc)(SIZE_T, SIZE_T) = (void *)GetProcAddress(mod, NAME("?Allocate@Heap@Details@Platform@@SAPEAX_K0@Z", "?Allocate@Heap@Details@Platform@@SAPAXII@Z"));
     void * (__cdecl *alloc_al)(SIZE_T, SIZE_T, SIZE_T) = (void *)GetProcAddress(mod, NAME("?AlignedAllocate@Heap@Details@Platform@@SAPEAX_K00@Z", "?AlignedAllocate@Heap@Details@Platform@@SAPAXIII@Z"));
     void (__cdecl *heap_free)(void *) = (void *)GetProcAddress(mod, NAME("?Free@Heap@Details@Platform@@SAXPEAX@Z", "?Free@Heap@Details@Platform@@SAXPAX@Z"));
-    HRESULT (__cdecl *get_iids)(int, ULONG *, const GUID *, GUID **) = (void *)GetProcAddress(mod, NAME("?GetIidsFn@@YAJHPEAKPEBU__s_GUID@@PEAPEAVGuid@Platform@@@Z", "?GetIidsFn@@YAJHPAKPBU__s_GUID@@PAPAVGuid@Platform@@@Z"));
-    void * (MEMBER *delegate_ctor)(void *) = (void *)GetProcAddress(mod, NAME("??0Delegate@Platform@@QE$AAA@XZ", "??0Delegate@Platform@@Q$AAE@XZ"));
+    HRESULT (__stdcall *get_iids)(int, ULONG *, const GUID *, GUID **) = (void *)GetProcAddress(mod, NAME("?GetIidsFn@@YAJHPEAKPEBU__s_GUID@@PEAPEAVGuid@Platform@@@Z", "?GetIidsFn@@YGJHPAKPBU__s_GUID@@PAPAVGuid@Platform@@@Z"));
+    void * (__cdecl *delegate_ctor)(void *) = (void *)GetProcAddress(mod, NAME("??0Delegate@Platform@@QE$AAA@XZ", "??0Delegate@Platform@@Q$AAA@XZ"));
     static const GUID iids[2] = { {1,2,3,{4}}, {5,6,7,{8}} };
     struct obj *o;
     struct cb *cb, *weak;
@@ -231,9 +250,11 @@ static void heap_tests(HMODULE mod)
     printf("heap_resolve_alive=%d\n", res == o && cb->strong == 2);
     if (res) o->vtbl->release(o);
     o->vtbl->release(o);          /* the last strong reference: the object goes */
-    res = (void *)1;
-    weak->vtbl->resolve(weak, &IID_IUnknown, &res);
-    printf("heap_resolve_dead=%d heap_destroyed=%d\n", res == NULL && weak->target == NULL, obj_destroyed);
+    /* Windows leaves the out pointer alone when the object is gone (Wine's Windows-run vccorlib140 test,
+     * test_AllocateWithWeakRef_inline); vccorlib.h's caller starts it NULL */
+    res = NULL;
+    printf("heap_resolve_dead=%d", weak->vtbl->resolve(weak, &IID_IUnknown, &res) == S_OK && res == NULL);
+    printf(" heap_destroyed=%d\n", obj_destroyed);
     printf("heap_weak_last=%lu\n", weak->vtbl->release(weak));   /* frees the block */
 
     /* aligned, with a control block */
@@ -258,16 +279,12 @@ int main(void)
     printf("loaded=%d\n", mod != NULL);
     if (!mod) return 1;
     init = (void *)GetProcAddress(mod, NAME("?InitializeData@Details@Platform@@YAJH@Z", "?InitializeData@Details@Platform@@YAJH@Z"));
-    factory = (void *)GetProcAddress(mod, NAME("?GetActivationFactoryByPCWSTR@@YAJPEAXAEAVGuid@Platform@@PEAPEAX@Z", "?GetActivationFactoryByPCWSTR@@YAJPAXAAVGuid@Platform@@PAPAX@Z"));
-    get_message = (void *)GetProcAddress(mod, NAME("?get@Message@Exception@Platform@@QE$AAAPE$AAVString@3@XZ", "?get@Message@Exception@Platform@@Q$AAEP$AAVString@3@XZ"));
-    get_hresult = (void *)GetProcAddress(mod, NAME("?get@HResult@Exception@Platform@@QE$AAAHXZ", "?get@HResult@Exception@Platform@@Q$AAEHXZ"));
-    raise_hr = (void *)GetProcAddress(mod, "?__abi_WinRTraiseCOMException@@YAXJ@Z");
-    printf("exports=%d\n", init && factory && get_message && get_hresult && raise_hr &&
-           GetProcAddress(mod, "?UninitializeData@Details@Platform@@YAXH@Z") &&
-           NAME(1, GetProcAddress(mod, "?InitializeData@Details@Platform@@YGJH@Z") &&
-                   GetProcAddress(mod, "?__abi_WinRTraiseCOMException@@YGXJ@Z") &&
-                   GetProcAddress(mod, "?__abi_WinRTraiseOutOfMemoryException@@YGXXZ")));
-    if (!(init && factory && get_message && get_hresult && raise_hr)) return 1;
+    factory = (void *)GetProcAddress(mod, NAME("?GetActivationFactoryByPCWSTR@@YAJPEAXAEAVGuid@Platform@@PEAPEAX@Z", "?GetActivationFactoryByPCWSTR@@YGJPAXAAVGuid@Platform@@PAPAX@Z"));
+    get_message = (void *)GetProcAddress(mod, NAME("?get@Message@Exception@Platform@@QE$AAAPE$AAVString@3@XZ", "?get@Message@Exception@Platform@@Q$AAAP$AAVString@3@XZ"));
+    raise_hr = (void *)GetProcAddress(mod, NAME("?__abi_WinRTraiseCOMException@@YAXJ@Z", "?__abi_WinRTraiseCOMException@@YGXJ@Z"));
+    printf("exports=%d\n", init && factory && get_message && raise_hr &&
+           GetProcAddress(mod, "?UninitializeData@Details@Platform@@YAXH@Z"));
+    if (!(init && factory && get_message && raise_hr)) return 1;
     printf("init=%d\n", init(0) == S_OK);
 
     RoInitialize(RO_INIT_MULTITHREADED);   /* as the program does before activating */
@@ -279,16 +296,16 @@ int main(void)
     printf("factory_unknown=%d\n", FAILED(hr) && !f);
 
     AddVectoredExceptionHandler(1, handler);
-    run("oom", raise_thread, GetProcAddress(mod, "?__abi_WinRTraiseOutOfMemoryException@@YAXXZ"),
-        ".PE$AAVOutOfMemoryException@Platform@@", E_OUTOFMEMORY);
-    run("cast", raise_thread, GetProcAddress(mod, "?__abi_WinRTraiseInvalidCastException@@YAXXZ"),
-        ".PE$AAVInvalidCastException@Platform@@", E_NOINTERFACE);
-    run("wrongthread", raise_thread, GetProcAddress(mod, "?__abi_WinRTraiseWrongThreadException@@YAXXZ"),
-        ".PE$AAVWrongThreadException@Platform@@", RPC_E_WRONG_THREAD);
+    run("oom", raise_thread, GetProcAddress(mod, NAME("?__abi_WinRTraiseOutOfMemoryException@@YAXXZ", "?__abi_WinRTraiseOutOfMemoryException@@YGXXZ")),
+        HANDLE_NAME("OutOfMemoryException"), E_OUTOFMEMORY);
+    run("cast", raise_thread, GetProcAddress(mod, NAME("?__abi_WinRTraiseInvalidCastException@@YAXXZ", "?__abi_WinRTraiseInvalidCastException@@YGXXZ")),
+        HANDLE_NAME("InvalidCastException"), E_NOINTERFACE);
+    run("wrongthread", raise_thread, GetProcAddress(mod, NAME("?__abi_WinRTraiseWrongThreadException@@YAXXZ", "?__abi_WinRTraiseWrongThreadException@@YGXXZ")),
+        HANDLE_NAME("WrongThreadException"), RPC_E_WRONG_THREAD);
     raise_hr_value = E_ACCESSDENIED;
-    run("com_mapped", raise_hr_thread, NULL, ".PE$AAVAccessDeniedException@Platform@@", E_ACCESSDENIED);
+    run("com_mapped", raise_hr_thread, NULL, HANDLE_NAME("AccessDeniedException"), E_ACCESSDENIED);
     raise_hr_value = 0x80041234;
-    run("com_other", raise_hr_thread, NULL, ".PE$AAVCOMException@Platform@@", 0x80041234);
+    run("com_other", raise_hr_thread, NULL, HANDLE_NAME("COMException"), 0x80041234);
     heap_tests(mod);
     printf("done=1\n");
     return 0;
