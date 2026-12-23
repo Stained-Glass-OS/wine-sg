@@ -1,9 +1,12 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# A task dialog from a program without a common controls manifest
-# (patches/sg/0401): comctl32 uses its own version 6 context, so command
-# links are comctl32 6's command links, with room for their text -- KeePass's
-# first-run question had its two choices 4 pixels high, and so unclickable.
+# A task dialog's command links are comctl32 6's command links, with room for
+# their text (patches/sg/0401) -- KeePass's first-run question had its two
+# choices 4 pixels high, and so unclickable.
+# Wine 12 splits comctl32 5 and 6 as Windows does: TaskDialogIndirect exists
+# only in version 6, so a program calling it carries a Common-Controls 6
+# manifest (KeePass's WinForms EnableVisualStyles makes that context); without
+# one Windows refuses to load it (entry point not found). The probe gets one.
 #
 #   WINE=/opt/wine-sg/bin/wine test/taskdialog-gate.sh
 set -u
@@ -24,7 +27,20 @@ mkdir -p "$T/home"
 export HOME="$T/home" XDG_CONFIG_HOME="$T/home/.config" XDG_DATA_HOME="$T/home/.local/share" XDG_DESKTOP_DIR="$T/home/Desktop"
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" WINESERVER
 trap '"$WINESERVER" -k 2>/dev/null; rm -rf "$T"' EXIT INT TERM
-"$MINGW" -O2 -o "$T/taskdialog-probe.exe" "$HERE/taskdialog-probe.c" -lcomctl32 || { fail "probe did not build"; exit 1; }
+WINDRES="${WINDRES:-${MINGW%-gcc}-windres}"
+command -v "$WINDRES" >/dev/null || { echo "SKIP: $WINDRES not installed"; exit 77; }
+cat > "$T/probe.manifest" <<'MAN'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0"
+                      processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>
+  </dependentAssembly></dependency>
+</assembly>
+MAN
+printf '1 24 "%s"\n' "$T/probe.manifest" > "$T/probe.rc"
+"$WINDRES" -i "$T/probe.rc" -o "$T/probe-res.o" || { fail "manifest resource did not build"; exit 1; }
+"$MINGW" -O2 -o "$T/taskdialog-probe.exe" "$HERE/taskdialog-probe.c" "$T/probe-res.o" -lcomctl32 || { fail "probe did not build"; exit 1; }
 mkdir -p "$WINEPREFIX"
 cat > "$T/run.sh" <<RUN
 #!/bin/sh
