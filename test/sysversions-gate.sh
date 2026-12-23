@@ -44,8 +44,10 @@ case "$(v win10)" in *[Ss]ys[Ww][Oo][Ww]64*) pass "an MSI finds \"Windows 10 160
 case "$(v vcredist)" in *vcruntime140.dll) pass "and the Visual C++ 2015-2022 runtime (vcruntime140.dll >= 14.42)" ;;
     *) fail "VC_REDIST_INSTALLED: '$(v vcredist)' (vcruntime140 $(v vcruntime140))" ;; esac
 case "$(v shell32)" in 10.0.19041.*) pass "shell32.dll says 10.0.19041" ;; *) fail "shell32 $(v shell32)" ;; esac
-[ "$(v vcruntime140)" = 14.42.34433.0 ] && [ "$(v vcruntime140_1)" = 14.42.34433.0 ] &&
-    pass "vcruntime140 and vcruntime140_1 say 14.42.34433.0, as msvcp140" ||
+# Wine 12 versions its VC runtime 14.51.36247.0 (msvcp140 too); installers want 14.42 or later
+vc=$(v vcruntime140); vcmin=$(echo "$vc" | awk -F. '{ print ($1 > 14 || ($1 == 14 && $2 >= 42)) ? 1 : 0 }')
+[ "$vcmin" = 1 ] && [ "$(v vcruntime140_1)" = "$vc" ] &&
+    pass "vcruntime140 and vcruntime140_1 say the same version, 14.42 or later ($vc)" ||
     fail "vcruntime140 $(v vcruntime140), vcruntime140_1 $(v vcruntime140_1)"
 case "$(v user32win10)" in *[Ss]ys[Ww][Oo][Ww]64*) pass "an MSI finds \"Windows 10 1607 or later\" by user32.dll too (TortoiseSVN)" ;;
     *) fail "USER32WIN10: '$(v user32win10)' (user32 $(v user32))" ;; esac
