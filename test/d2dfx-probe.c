@@ -939,7 +939,7 @@ int main( void )
     printf( "builtin_create=%u/%u\n", created, (unsigned int)ARRAYSIZE(builtins) );
 
     /* the built-ins' properties: a blur's deviation is a float, 3 by default, and can be set;
-     * color management's source is a color context */
+     * color management's source color context is an IUnknown property */
     {
         float deviation = 0, set = 7.5f, back = 0;
         int typed = 0, settable = 0;
@@ -960,8 +960,9 @@ int main( void )
         }
         if (SUCCEEDED( ID2D1DeviceContext_CreateEffect( ctx, &probe_CLSID_ColorManagement, &effect ) ))
         {
+            /* IUNKNOWN, as Windows answers (Wine's d2d1 test_effect_color_management, run on Windows) */
             typed = typed && SLOT( effect, EFFECT_GET_TYPE, D2D1_PROPERTY_TYPE (WINAPI *)( void *, UINT32 ) )( effect, 0 )
-                             == D2D1_PROPERTY_TYPE_COLOR_CONTEXT;
+                             == D2D1_PROPERTY_TYPE_IUNKNOWN;
             IUnknown_Release( (IUnknown *)effect );
         }
         else typed = 0;
