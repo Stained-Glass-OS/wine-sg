@@ -111,7 +111,7 @@ got=$(opened "$U/5"); sq=$(opened "squatter $U/5")
 [ "$(tr -d '\r' <"$W/squat.out")" = "SQUAT ready" ] && [ -z "$got$sq" ] && [ "$out" = "OPEN fail 5" ] \
     && pass "$SG_USER2 serving $SG_USER1's pipe first is not given the page, nor is it opened" \
     || fail "squatter: $(tr -d '\r' <"$W/squat.out"), squatter got '$sq', handler '$got', $out"
-kill $SQ 2>/dev/null; sudo -n pkill -KILL -u "$SG_USER2" -f elevurl-probe 2>/dev/null; wait $SQ 2>/dev/null; sleep 1
+kill $SQ 2>/dev/null; as "$SG_USER2" env WINEPREFIX="$PFX" sh -c '. "$1"; sg_kill_own -KILL elevurl-probe.exe' _ "$SG_OWN_SH" 2>/dev/null; wait $SQ 2>/dev/null; sleep 1
 
 # the person's shell: a shell desktop of theirs (explorer.exe, null display)
 as "$SG_USER1" sh -c "exec timeout -s KILL 600 '$WINE' explorer /desktop=shell,800x600" >"$W/explorer.log" 2>&1 &

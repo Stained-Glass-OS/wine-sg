@@ -32,7 +32,7 @@ install:
 # XDG_RUNTIME_DIR and a WAYLAND_DISPLAY that exists nowhere, and no gate names
 # /run/user, SG_REAL_XDG_RUNTIME_DIR, wayland-N or DISPLAY=:0 (2026-11-16).
 lint:
-	@for f in $$(grep -l WINEPREFIX test/*.sh | grep -vx test/scratch-home.sh); do \
+	@for f in $$(grep -l WINEPREFIX test/*.sh | grep -vx -e test/scratch-home.sh -e test/sg-own.sh); do \
 	    sed -n 2p "$$f" | grep -q '^\. "$$(dirname "$$0")/scratch-home.sh"$$' || \
 	    { echo "$$f: line 2 must be: . \"\$$(dirname \"\$$0\")/scratch-home.sh\""; exit 1; }; done
 	@! grep -nF -e 'dirname "$$WINE")/wineserver"' -e '$${WINE%/wine}/wineserver' test/*.sh || \
@@ -42,6 +42,7 @@ lint:
 	    { echo 'test/scratch-home.sh must give each gate its own XDG_RUNTIME_DIR and a WAYLAND_DISPLAY that exists nowhere'; exit 1; }
 	@! grep -nE '(XDG_RUNTIME_DIR="?(/run/user|\$$SG_REAL_XDG_RUNTIME_DIR|\$$\{SG_REAL_XDG_RUNTIME_DIR))|WAYLAND_DISPLAY="?wayland-[0-9]|DISPLAY="?:0([^0-9]|$$)' test/*.sh tools/*.sh 2>/dev/null | grep -v '^test/scratch-home.sh:' || \
 	    { echo "a gate must not reach the person's session (their runtime dir, wayland-0 or DISPLAY=:0)"; exit 1; }
+	@sh tools/kill-check.sh test    # no kill by name or pattern: the person's desktop has the same names (i1716)
 	@python3 tools/series-check.py --index-only
 	@T=$$(tools/lint-tree.sh) && \
 	python3 tools/trademark-check.py --allow tools/trademark-allow.txt --patches patches/sg --root "$$T" \

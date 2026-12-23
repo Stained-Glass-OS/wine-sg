@@ -107,11 +107,11 @@ open(d + "/small.c", "w", newline="").write("".join("int small_%d = %d; /* a sho
 open(d + "/plain.txt", "w", newline="").write("".join("plain text line %d\r\n" % i for i in range(500)))
 EOF
 
-np_running() { pgrep -x notepad.exe >/dev/null; }
+np_running() { [ -n "$(sg_own_pids notepad.exe)" ]; }   # this gate's Notepad, never the person's
 np_quit() {
     "$WINE" 'C:\probe.exe' close >/dev/null 2>&1
     i=0; while np_running && [ $i -lt 30 ]; do sleep 0.3; i=$((i + 1)); done
-    pkill -x notepad.exe
+    sg_kill_own notepad.exe
 }
 st() { "$WINE" 'C:\probe.exe' | tr -d '\r' > "$T/st.out"; }
 sv() { sed -n "s/^$1 //p" "$T/st.out"; }
