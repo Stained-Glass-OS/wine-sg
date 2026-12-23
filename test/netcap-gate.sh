@@ -14,7 +14,8 @@
 # It runs in a QA VM with the build installed (wine-sg, sg-session) and an account "alice" in
 # sg-admins (the gate makes "bob" if missing); it sends UDP to the gateway's port 9 itself.
 #   SG_VM_SSH="ssh -i KEY -p 2617 root@127.0.0.1" test/netcap-gate.sh [IFACE]
-# Skips (77) without SG_VM_SSH or mingw. Mutants: SG_MUTANT_NETCAP_EVERYONE (wpcap unixlib.c),
+# Skips (77) without SG_VM_SSH or mingw. Mutants: SG_MUTANT_NETCAP_EVERYONE, SG_MUTANT_NETCAP_LIBPCAP_FILTER
+# (wpcap unixlib.c),
 # SG_MUTANT_NETCAP_ANYONE (sg-session capture/sg-netcap.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -36,6 +37,12 @@ GW=$(vm "ip -o route show default | awk '{print \$3; exit}'")
 vm "nohup python3 -c 'import socket,time
 s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
 for i in range(400): s.sendto(b\"sg-netcap-gate\",(\"$GW\",9)); time.sleep(0.15)' >/dev/null 2>&1 &"
+# ...and traffic the filter does not keep, between those packets (UDP to port 13, every 10 ms): a
+# non-blocking read with only such packets come back empty at once, as Npcap's -- libpcap's own filter
+# on sg-netcap's stream read on to the next packet it kept (up to 150 ms), wine-sg 8464
+vm "nohup python3 -c 'import socket,time
+s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+for i in range(6000): s.sendto(b\"sg-netcap-noise\",(\"$GW\",13)); time.sleep(0.01)' >/dev/null 2>&1 &"
 probe() {   # probe ACCOUNT
     vm "cd /tmp && timeout 120 runuser -u $1 -- env -i HOME=\$(getent passwd $1 | cut -d: -f6) USER=$1 \
 PATH=/opt/wine-sg/bin:/usr/bin:/bin WINEPREFIX=/var/lib/stained-glass/prefix WINEDEBUG=-all \
@@ -47,6 +54,9 @@ printf '%s\n' "$out" | grep -qx 'activate=0' && pass "SYSTEM (elevated): the ada
 printf '%s\n' "$out" | grep -qx 'packets=3' && ! printf '%s\n' "$out" | grep -q 'not udp port 9' \
     && pass "...and captures, through the filter (3 packets, udp port 9)" || fail "SYSTEM: capture: $out"
 printf '%s\n' "$out" | grep -qx 'nonblock=0/1' && pass "...non-blocking reads come back empty at once" || fail "SYSTEM: non-blocking"
+ms=$(printf '%s\n' "$out" | sed -n 's/^nonblockslowest=//p')
+[ -n "$ms" ] && [ "$ms" -lt 60 ] && pass "...even with packets the filter does not keep coming (slowest read ${ms} ms)" \
+    || fail "SYSTEM: a non-blocking read waited ${ms:-?} ms (for the next packet the filter keeps)"
 printf '%s\n' "$out" | grep -q '^stats=0/1 ' && pass "...pcap_stats counts what came" || fail "SYSTEM: stats"
 sleep 1
 [ -z "$(vm 'pgrep -x sg-netcap')" ] && pass "no sg-netcap left once the capture closed" || fail "sg-netcap still runs after pcap_close"
