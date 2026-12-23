@@ -39,7 +39,7 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 cp "$T/elevfolders-probe.exe" "$WINEPREFIX/drive_c/"
 P() { "$WINE" 'C:\elevfolders-probe.exe' 2>/dev/null | tr -d '\r'; }
-v() { echo "$1" | sed -n "s/^$2=//p"; }
+v() { printf "%s\n" "$1" | sed -n "s/^$2=//p"; }   # printf: dash's echo ends at \c (SYSTEM's profile C:\windows\system32\config\...)
 plain=$(P)
 elev=$(SG_IN_BROKER=1 P)
 echo "      plain: $(v "$plain" programs)"
