@@ -71,6 +71,9 @@ cd "$C"
 P() { printf '%s\n' "\$*" >> "$T/log.out"; "$WINE" probe64.exe "\$@" > "$T/p.out" 2>/dev/null; tr -d '\r' < "$T/p.out" >> "$T/log.out"; echo >> "$T/log.out"; }
 P32() { printf '32 %s\n' "\$*" >> "$T/log.out"; "$WINE" probe32.exe "\$@" > "$T/p.out" 2>/dev/null; tr -d '\r' < "$T/p.out" >> "$T/log.out"; echo >> "$T/log.out"; }
 focus() { w=\$(xdotool search --name 'Notepad\$' | head -1); [ -n "\$w" ] && xdotool windowfocus "\$w"; sleep 0.4; }
+# a Notepad started while another program is in front stays behind it (the foreground lock, as on
+# Windows): the person's click on its title bar brings it forward; the X focus alone does not
+click() { w=\$(xdotool search --name 'Notepad\$' | head -1); [ -n "\$w" ] && xdotool mousemove --window "\$w" 400 12 click 1; sleep 0.6; }
 "$WINE" explorer /desktop=shell,1024x700 > "$T/explorer.out" 2>&1 &
 i=0; while ! grep -q 'desktop message loop starting' "$T/explorer.out" 2>/dev/null && [ \$i -lt 60 ]; do sleep 0.5; i=\$((i + 1)); done
 sleep 2
@@ -134,7 +137,7 @@ P close; sleep 1
 # 9. spell check (View), and unsaved work kept over a close (David, 2026-10-17)
 "$WINE" notepad.exe > /dev/null 2>&1 &
 P wait; sleep 1
-focus; xdotool key ctrl+n; sleep 0.5
+click; focus; xdotool key ctrl+n; sleep 0.5
 xdotool type --delay 20 'teh helo wrold is here'; xdotool key Return; xdotool type --delay 20 'the hello world is fine'; xdotool key Return
 P cmd 399; sleep 1
 P screenpos 4; P screenpos 28

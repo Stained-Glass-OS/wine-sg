@@ -52,6 +52,9 @@ cat > "$T/session.sh" <<EOF
 #!/bin/sh
 P() { printf '%s\n' "\$*" >> "$T/log.out"; "$WINE" "$C/probe64.exe" "\$@" > "$T/p.out" 2>/dev/null; tr -d '\r' < "$T/p.out" >> "$T/log.out"; echo >> "$T/log.out"; }
 focus() { w=\$(xdotool search --name 'Notepad\$' | head -1); [ -n "\$w" ] && xdotool windowfocus "\$w"; sleep 0.4; }
+# a Notepad started while another program is in front stays behind it (the foreground lock, as on
+# Windows): the person's click on its title bar brings it forward; the X focus alone does not
+click() { w=\$(xdotool search --name 'Notepad\$' | head -1); [ -n "\$w" ] && xdotool mousemove --window "\$w" 400 12 click 1; sleep 0.6; }
 dlg() { i=0; while [ \$i -lt 20 ]; do d=\$(xdotool search --name "\$1" | head -1); [ -n "\$d" ] && { xdotool windowfocus "\$d"; sleep 0.8; return 0; }; sleep 0.3; i=\$((i + 1)); done; echo "no \$1 dialog" >> "$T/log.out"; }
 "$WINE" explorer /desktop=shell,1024x700 > "$T/explorer.out" 2>&1 &
 i=0; while ! grep -q 'desktop message loop starting' "$T/explorer.out" 2>/dev/null && [ \$i -lt 60 ]; do sleep 0.5; i=\$((i + 1)); done
@@ -75,7 +78,7 @@ P close; sleep 2
 "$WINE" reg delete 'HKCU\\Software\\Microsoft\\Notepad' /v sgDialogFolder /f > /dev/null 2>&1
 "$WINE" notepad.exe > /dev/null 2>&1 &
 P wait; sleep 1
-focus; xdotool key ctrl+o; dlg '^Open$'; xdotool type --delay 20 'docs-only.txt'; xdotool key Return; sleep 1.5
+click; focus; xdotool key ctrl+o; dlg '^Open$'; xdotool type --delay 20 'docs-only.txt'; xdotool key Return; sleep 1.5
 P tabs
 for k in 0 1 2 3 4 5; do P dump \$k "C:\\\\t\\\\dump-docs\$k"; done
 P close; sleep 2
