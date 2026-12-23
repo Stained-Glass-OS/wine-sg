@@ -1,20 +1,21 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # Strict handle checks raise only for the program's own system calls (patches/sg/8310; ledger
-# i1390). ntdll's check_invalid_handle (1705) raised STATUS_INVALID_HANDLE through the syscall
-# frame also when a unix library's Nt call failed inside a unix call -- winepulse's timer loop
-# signalling an event the program had closed (Chrome's sandboxed audio service, i0857) -- and
-# the thread crashed on its way back from the unix call. Windows never raises for its own
-# components' handle use; a unix call is that.
+# i1390). ntdll's check_invalid_handle (1705) raised STATUS_INVALID_HANDLE also when a unix
+# library's Nt call failed -- winepulse's timer loop signalling an event the program had closed
+# (Chrome's sandboxed audio service, i0857). Windows never raises for its own components'
+# handle use.
 #
-# test/strictunix-probe.c, with ProcessStrictHandleCheckPolicy on: the program's own SetEvent
-# and CloseHandle of bad handles raise; winepulse.drv's unix main loop, given a bad event, fails
-# its NtSetEvent inside the unix call, is quit, and returns to its thread normally.
+# Wine 12: the audio drivers are pure unix libraries and a stream's timer loop is a Wine system
+# thread (no TEB, no syscall frame). test/strictunix-probe.c, with ProcessStrictHandleCheckPolicy
+# on: the program's own SetEvent and CloseHandle of bad handles raise; an ALSA stream (null device)
+# given a bad event handle through the unix interface signals it from its timer loop, and that
+# raises nothing in the program and does not crash the process.
 #
 #   WINE=/opt/wine-sg/bin/wine test/strictunix-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutant: SG_MUTANT_STRICT_UNIX_RAISES (ntdll/unix/server.c). Skips (77) without mingw or
-# winepulse's unix library (libpulse); no sound server is needed (the loop never connects).
+# Mutant: SG_MUTANT_STRICT_SYSTHREAD_RAISES (ntdll/unix/server.c). Skips (77) without mingw or
+# winealsa's unix library (libasound); no sound server or card is needed (ALSA's null device).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -34,6 +35,6 @@ out=$(timeout -s KILL 120 env DISPLAY= "$WINE" "$T/strictunix-probe.exe" 2>/dev/
 printf '%s\n' "$out"
 case "$out" in SKIP*) exit 77 ;; esac
 printf '%s\n' "$out" | grep -qx 'RESULT: PASS' && exit 0
-printf '%s\n' "$out" | grep -q '^RESULT:' || echo "FAIL  the probe died before its result (a crash on the way back from the unix call)"
+printf '%s\n' "$out" | grep -q '^RESULT:' || echo "FAIL  the probe died before its result (the process crashed: a raise on a system thread, or on the way back from a unix call)"
 echo "RESULT: FAIL"
 exit 1
