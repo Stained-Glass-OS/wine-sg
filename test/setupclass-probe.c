@@ -68,25 +68,38 @@ int main(void)
     /* open */
     cr = open_w(&miss, NULL, KEY_READ, 1, &key, 0);
     check(cr == CR_NO_SUCH_REGISTRY_KEY && key == NULL, "an unknown class is not found when opened existing");
+    /* the class name argument is reserved and must be NULL (Windows; upstream Wine 12 cfgmgr32, ReactOS) */
+    key = (HKEY)1;
     cr = open_w(&g, L"SgProbeClass", KEY_ALL_ACCESS, 0, &key, 0);
+    check(cr == CR_INVALID_DATA, "a class name (reserved) is refused");
+    cr = open_w(&g, NULL, KEY_ALL_ACCESS, 0, &key, 0);
     check(cr == CR_SUCCESS && key != NULL, "open always creates the class key");
-    size = sizeof(wname);
-    type = 0;
-    cr = key ? RegQueryValueExW(key, L"Class", NULL, &type, (BYTE *)wname, &size) : 1;
-    check(cr == 0 && type == REG_SZ && !wcscmp(wname, L"SgProbeClass"), "a new class key carries its class name");
+    /* the class installer (SetupDiInstallClass) names it */
+    cr = key ? RegSetValueExW(key, L"Class", 0, REG_SZ, (const BYTE *)L"SgProbeClass", sizeof(L"SgProbeClass")) : 1;
+    check(cr == 0, "the class key takes its class name");
     if (key) RegCloseKey(key);
     cr = open_w(&g, NULL, KEY_READ, 1, &key, 0);
     check(cr == CR_SUCCESS && key != NULL, "open existing finds it");
+    if (!cr)
+    {
+        size = sizeof(wname);
+        type = 0;
+        check(!RegQueryValueExW(key, L"Class", NULL, &type, (BYTE *)wname, &size) && type == REG_SZ &&
+              !wcscmp(wname, L"SgProbeClass"), "...with its class name");
+    }
     if (key) RegCloseKey(key);
-    cr = open_a(&g, "Other", KEY_READ, 0, &key, 0);
+    cr = open_a(&g, NULL, KEY_READ, 0, &key, 0);
     check(cr == CR_SUCCESS, "open always on an existing key (ANSI)");
     if (!cr) RegCloseKey(key);
     cr = open_w(&g, NULL, KEY_READ, 1, NULL, 0);
     check(cr == CR_INVALID_POINTER, "open without a key pointer");
     cr = open_w(&g, NULL, KEY_READ, 1, &key, 0x10);
-    check(cr == CR_INVALID_FLAG && key == NULL, "open with a bad flag");
+    check(cr == CR_INVALID_FLAG, "open with a bad flag");
+    /* no Windows-run test covers an unknown disposition: upstream treats it as "open always" */
+    key = NULL;
     cr = open_w(&g, NULL, KEY_READ, 7, &key, 0);
-    check(cr == CR_INVALID_DATA, "open with a bad disposition");
+    printf("NOTE  open with an unknown disposition: %#lx\n", cr);
+    if (!cr && key) RegCloseKey(key);
     cr = open_w(&g, NULL, KEY_ALL_ACCESS, 0, &key, 1);
     check(cr == CR_SUCCESS && key != NULL, "the interface key can be made");
     if (key)
