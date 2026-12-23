@@ -132,12 +132,19 @@ int main(int argc, char **argv)
     }
     if (argc > 1 && !strcmp(argv[1], "self"))
     {
+        DWORD_PTR proc_before = 0, sys_before = 0, proc_after = 0, sys_after = 0;
         /* restricts itself */
         err = try_spawn();
         if (err) return 4;   /* could not before */
+        GetProcessAffinityMask(GetCurrentProcess(), &proc_before, &sys_before);
         flags = 1;
         if (!pSetProcessMitigationPolicy(pol_child, &flags, sizeof(flags))) return 5;
         if (policy_of(GetCurrentProcess(), pol_child) != 1) return 6;
+        /* the policy is all that changes: Wine 12 numbered SET_PROCESS_INFO_AFFINITY 0x08, the value
+         * 1641's CHILD_POLICY had, and the restriction set the process affinity to 0 too */
+        GetProcessAffinityMask(GetCurrentProcess(), &proc_after, &sys_after);
+        printf("self: process affinity %#Ix before, %#Ix after NoChildProcessCreation\n", proc_before, proc_after);
+        if (proc_after != proc_before) return 8;
         err = try_spawn();
         printf("self: spawn after NoChildProcessCreation: %lu\n", err);
         return err == ERROR_CHILD_PROCESS_BLOCKED ? 0 : 7;
@@ -157,7 +164,7 @@ int main(int argc, char **argv)
 
     code = run_child(argv[0], "self", 0, 0, FALSE, NULL);
     printf("self-restricting child: exit %lu\n", code);
-    check(code == 0, "a process that sets NoChildProcessCreation on itself creates no more processes");
+    check(code == 0, "a process that sets NoChildProcessCreation on itself creates no more processes, and its affinity stays");
 
     code = run_child(argv[0], "plain", 0, 0, TRUE, NULL);
     printf("plain child with the component filter and audit attributes: exit %lu\n", code);
