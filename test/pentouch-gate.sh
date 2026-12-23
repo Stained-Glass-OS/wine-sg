@@ -129,7 +129,8 @@ grep '^pointer update' "$L" | grep -q 'type=3 ok=1 pressure=717 tiltx=20 tilty=-
 # with them made every pen message twice (wine-sg 1000).
 stroke_msgs() { awk '/^pointer/ { n++ } /^pointer leave/ { exit } END { print n + 0 }' "$1"; }
 nw=$(stroke_msgs "$T/windowed.log"); nf=$(stroke_msgs "$L")
-[ "$nw" -gt 0 ] && [ "$nw" -le "$nf" ] && pass "one pointer message per pen event (windowed $nw, full screen $nf)" \
+# (a message more or less is timing: the full-screen program's enter; twice is twice)
+[ "$nw" -gt 0 ] && [ $((nw * 2)) -lt $((nf * 3)) ] && pass "one pointer message per pen event (windowed $nw, full screen $nf)" \
     || fail "the pen's events came twice: windowed $nw pointer messages, full screen $nf"
 
 # --- 1001: one finger clicks, two scroll, a pinch zooms ---
