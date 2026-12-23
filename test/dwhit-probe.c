@@ -126,7 +126,8 @@ static void test_single_line(void)
     }
     check(i == cluster_count, "HitTestTextPosition: leading and trailing edge of each of the %u clusters (stopped at %u)", cluster_count, i);
     hr = IDWriteTextLayout_HitTestTextPosition(layout, 50, FALSE, &x, &y, &pm);
-    check(hr == S_OK && pm.textPosition == 11 && approx(x, left), "a position past the end is the end of the last cluster (%u, %g vs %g)", pm.textPosition, x, left);
+    /* the end of the text: position = the length, an empty box (Wine's dwrite layout test, run on Windows) */
+    check(hr == S_OK && pm.textPosition == 12 && pm.length == 0 && approx(x, left), "a position past the end is the end of the text (%u, %g vs %g)", pm.textPosition, x, left);
     hr = IDWriteTextLayout_HitTestTextPosition(layout, 2, FALSE, NULL, &y, &pm);
     check(hr == E_INVALIDARG, "no x pointer = %#lx", hr);
 
