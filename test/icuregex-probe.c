@@ -62,7 +62,28 @@ static UBool __cdecl rows_access(UText *ut, int64_t index, UBool forward)
     return TRUE;
 }
 static void __cdecl rows_close(UText *ut) { closed++; }
-static const UTextFuncs rows_funcs = { sizeof(UTextFuncs), 0, 0, 0, NULL, rows_length, rows_access, NULL, NULL, NULL, NULL, NULL, rows_close };
+/* a shallow clone, as Windows Terminal's provider has (UTextAdapter.cpp utextClone): ICU's regex
+ * matcher clones the UText it is given (RegexMatcher::reset -> utext_clone -> pFuncs->clone, called
+ * unchecked in real ICU, Wine 12's bundled ICU 72 and Windows' icu.dll); 10.0's own regex did not */
+static UText *__cdecl rows_clone(UText *dest, const UText *src, UBool deep, UErrorCode *status)
+{
+    int32_t flags, extra_size, size;
+    void *extra;
+
+    if (*status > 0) return dest;
+    if (deep) { *status = 16 /* U_UNSUPPORTED_ERROR */; return dest; }
+    dest = p_utext_setup(dest, 0, status);
+    if (*status > 0) return dest;
+    flags = dest->flags; extra = dest->pExtra; extra_size = dest->extraSize; size = dest->sizeOfStruct;
+    memcpy(dest, src, sizeof(*dest));
+    dest->flags = flags; dest->pExtra = extra; dest->extraSize = extra_size; dest->sizeOfStruct = size;
+    return dest;
+}
+static const UTextFuncs rows_funcs = { sizeof(UTextFuncs), 0, 0, 0, (void *)rows_clone, rows_length, rows_access, NULL, NULL, NULL, NULL, NULL, rows_close };
+/* a provider sets pFuncs after utext_setup, before anything uses the UText: ICU's utext_close calls
+ * pFuncs->close unchecked (real ICU, Wine 12's bundled ICU 72 and Windows' icu.dll alike); 10.0's own
+ * UText tolerated a NULL pFuncs, which the probe relied on */
+static const UTextFuncs no_funcs = { sizeof(UTextFuncs) };
 
 /* all matches of a pattern as start-end pairs */
 static void all(const char *name, const WCHAR *pattern, uint32_t flags, UText *ut)
@@ -134,6 +155,7 @@ int main(void)
         guarded.ut.sizeOfStruct = sizeof(guarded.ut);
         status = 0;
         p_utext_setup(&guarded.ut, 0, &status);
+        guarded.ut.pFuncs = &no_funcs;
         p_utext_close(&guarded.ut);
         for (i = 0; i < 64; i++) if (guarded.guard[i] != 0xcc) clean = 0;
         printf("guard=%d,%d\n", (int)sizeof(UText), clean);
@@ -192,6 +214,7 @@ int main(void)
     status = 0;
     ut = p_utext_setup(NULL, 16, &status);
     printf("heap=%d,%x,%d\n", ut && ut->pExtra && ut->extraSize >= 16, status, ut ? ut->flags : -1);
+    if (ut) ut->pFuncs = &no_funcs;
     printf("heap_close=%d\n", p_utext_close(ut) == NULL);
     return 0;
 }
