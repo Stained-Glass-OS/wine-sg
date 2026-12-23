@@ -1,7 +1,7 @@
-/* A task dialog shown by a program with no common controls manifest
- * (patches/sg/0401): its command links must be version 6 controls with room
- * for their text, as KeePass's first-run question needs. Prints what it saw.
- * Built without a manifest on purpose. */
+/* A task dialog (patches/sg/0401): its command links must be version 6
+ * controls with room for their text, as KeePass's first-run question needs.
+ * Prints what it saw. Built with a Common-Controls 6 manifest (the gate's), as
+ * a Windows program calling TaskDialogIndirect is. */
 #include <windows.h>
 #include <commctrl.h>
 #include <stdio.h>
