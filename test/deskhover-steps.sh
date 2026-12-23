@@ -28,6 +28,8 @@ brightness() { set -- $1; echo $(( $1 + $2 + $3 )); }
 dist() { set -- $1 $2; echo $(( ($1 > $4 ? $1 - $4 : $4 - $1) + ($2 > $5 ? $2 - $5 : $5 - $2) + ($3 > $6 ? $3 - $6 : $6 - $3) )); }
 ACCENT="0 120 215"
 DPI=96
+LONG='A rather long file name that the desktop cuts short.txt'
+# (900,400: the pointer's place on the empty desktop, also at 200 %, whose taskbar is 80 px tall)
 
 start_desktop() {   # $1: a name for this round
     cd "$(dirname "$DUMP")" || exit 1
@@ -63,12 +65,15 @@ start_deskcomp() {
 }
 
 # the band: pressed on the empty desktop right of the icons, dragged left and
-# down over a.txt and b.txt, the screen taken while the button is still down
+# down over the long-named file and a.txt (the 2nd and 3rd icons of the first
+# column: at 200 % the 4th, b.txt, starts the next column -- the grid follows
+# the icon title font, 9 pt as Windows', and three rows fit), the screen taken
+# while the button is still down
 band_round() {   # $1 round name
     n=$1
-    xdotool mousemove 900 650; sleep 0.8
-    set -- $(box a.txt); ax0=$1; ay0=$2; ax1=$3; ay1=$4
-    set -- $(box b.txt); by1=$4
+    xdotool mousemove 900 400; sleep 0.8
+    set -- $(box "$LONG"); ax0=$1; ay0=$2; ax1=$3; ay1=$4
+    set -- $(box a.txt); by1=$4
     x0=$(( ax1 + 120 * DPI / 96 )); y0=$(( ay0 + 5 ))
     x1=$(( ax0 + (ax1 - ax0) / 2 )); y1=$(( by1 - 5 ))
     [ $y1 -gt 560 ] && y1=560   # (above the taskbar)
@@ -102,16 +107,15 @@ band_round() {   # $1 round name
         || fail "$n: the band's border is not the accent: right $e, top $f"
     a=$(px "$n-band-after" $ix $iy)
     [ "$a" = "$b" ] && pass "$n: ... and gone when the button is let go" || fail "$n: the band stayed: $b -> $a"
-    [ "$(field selcount)" = 2 ] && selected a.txt && selected b.txt && pass "$n: on release the icons it touched are selected" \
+    [ "$(field selcount)" = 2 ] && selected "$LONG" && selected a.txt && pass "$n: on release the icons it touched are selected" \
         || fail "$n: band selection: $(dump | head -1)"
     # nothing selected again: a click on the empty desktop
-    xdotool mousemove 900 650 click 1; sleep 1
+    xdotool mousemove 900 400 click 1; sleep 1
 }
 
 hover_round() {   # $1 round name
     n=$1
-    LONG='A rather long file name that the desktop cuts short.txt'
-    xdotool mousemove 900 650; sleep 1
+    xdotool mousemove 900 400; sleep 1
     shot "$n-hover-before"
     set -- $(box "$LONG"); l=$1; t=$2; r=$3; bt=$4
     set -- $(icon "$LONG"); il=$1; it=$2; ir=$3; ib=$4
@@ -143,7 +147,7 @@ hover_round() {   # $1 round name
             || fail "$n: the infotip window is not on the screen at $tx,$ty"
     else fail "$n: the infotip is not below the pointer at $cx,$cy: $*"; fi
     # off the icon: no light, no tip
-    xdotool mousemove 900 650; sleep 0.8
+    xdotool mousemove 900 400; sleep 0.8
     shot "$n-hover-off"
     o=$(px "$n-hover-off" $qx $qy)
     [ "$(field hot)" = -1 ] && [ "$(field tip)" = -1 ] && [ "$o" = "$b" ] && pass "$n: off the icon, the light and the tip go" \
@@ -154,12 +158,12 @@ hover_round() {   # $1 round name
     s=$(px "$n-hover-sel" $qx $qy)
     [ "$(dist "$s" "$b")" -gt "$(dist "$h" "$b")" ] && pass "$n: selected and under the pointer: stronger ($h -> $s)" \
         || fail "$n: a selected icon under the pointer is not stronger: $h -> $s"
-    xdotool mousemove 900 650 click 1; sleep 1
+    xdotool mousemove 900 400 click 1; sleep 1
 }
 
 keys_round() {
     n=$1
-    xdotool mousemove 900 650 click 1; sleep 0.8
+    xdotool mousemove 900 400 click 1; sleep 0.8
     xdotool key Home; sleep 0.8
     first=$(field selected)
     xdotool key Down; sleep 0.8
@@ -177,7 +181,7 @@ keys_round() {
         [ "$(field selcount)" = 1 ] && [ "$a" != "$c" ] && pass "$n: Ctrl+Down moves the focus alone, and the focused icon is marked ($a -> $c)" \
             || fail "$n: Ctrl+Down: $(dump | head -1) border $a -> $c"
     else fail "$n: Ctrl+Down did not move the focus: $(dump | head -1)"; fi
-    xdotool mousemove 900 650 click 1; sleep 0.8
+    xdotool mousemove 900 400 click 1; sleep 0.8
 }
 
 ROUNDS=${SG_DESKHOVER_ROUNDS:-plain comp scaled}
@@ -220,7 +224,7 @@ hover_round scaled
 LONG='A rather long file name that the desktop cuts short.txt'
 set -- $(box "$LONG"); l=$1; t=$2; r=$3
 set -- $(icon "$LONG"); cx=$(( ($1 + $3) / 2 )); cy=$(( ($2 + $4) / 2 ))
-xdotool mousemove 900 650; sleep 0.8; shot scaled-round-before
+xdotool mousemove 900 400; sleep 0.8; shot scaled-round-before
 xdotool mousemove "$cx" "$cy"; sleep 0.4; shot scaled-round
 c0=$(px scaled-round-before "$l" "$t"); c1=$(px scaled-round "$l" "$t"); m0=$(px scaled-round-before $(( (l + r) / 2 )) "$t"); m1=$(px scaled-round $(( (l + r) / 2 )) "$t")
 [ "$c0" = "$c1" ] && [ "$m0" != "$m1" ] && pass "scaled: the Rounded look's box has round corners (corner $c1, top edge $m0 -> $m1)" \
