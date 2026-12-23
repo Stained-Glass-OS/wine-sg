@@ -944,7 +944,7 @@ static const struct win_ordinal shlwapi_ordinals[] =
     { 385, "SHLoadRawAccelerators" },
     { 386, "SHQueryRawAccelerator" },
     { 387, "SHQueryRawAcceleratorMsg" },
-    { 388, "ShellMessageBoxWrapW" },
+    { 388, "ShellMessageBoxWrapW ShellMessageBoxW" },  /* Wine 12 exports it by its shell32 name (upstream 40807ae73c moved ShellMessageBoxW here) */
     { 389, "GetSaveFileNameWrapW" },
     { 390, "WNetRestoreConnectionWrapW" },
     { 391, "WNetGetLastErrorWrapW" },
