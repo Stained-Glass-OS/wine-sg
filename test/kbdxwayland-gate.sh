@@ -8,7 +8,7 @@
 # (test/kbdxtool.c: xkbcommon's keymap text, as sg-compositor sends it; loaded with xkbcomp, which leaves
 # the rules names alone), then (test/kbddevice-probe.c, test/kbdvkeys-probe.c; scan 0x15 is Y on US):
 #   German: 0x04070409 "00000407", 0x15 Z; US English loaded there 0x04090409, 0x15 Y
-#   French: 0x040c0409 "0000040c", 0x10 A; US Dvorak: 0xf0020409 "00010409"; US: 0x04090409
+#   French: 0x040c0409 "0000040C" (Windows' GetKeyboardLayoutName: the high word as %08X -- upstream user32 input test, run on Windows), 0x10 A; US Dvorak: 0xf0020409 "00010409"; US: 0x04090409
 #   Swedish: 0x041d0409, its O-umlaut key VK_OEM_3 (9152)
 #   WINE=/opt/wine-sg/bin/wine test/kbdxwayland-gate.sh   (KBDXWL_DPY=N: Xvfb :N, default 471)
 # Mutant: SG_MUTANT_KBD_RULES_NAMES (winex11.drv/xkbtables.c).
@@ -65,7 +65,7 @@ o=$(run device.exe 00000409)
 check "German keymap: 0x04070409 00000407, 0x15 is Z" "$o" "HKL 04070409 NAME 00000407 SC10 51 SC15 5a"
 check "...US English loaded there is 0x04090409 with 0x15 Y" "$o" "LOADED 04090409 SC10 51 SC15 59"
 keymap fr ""
-check "French keymap: 0x040c0409 0000040c, 0x10 is A" "$(run device.exe "")" "HKL 040c0409 NAME 0000040c SC10 41"
+check "French keymap: 0x040c0409 0000040C, 0x10 is A" "$(run device.exe "")" "HKL 040c0409 NAME 0000040C SC10 41"
 keymap us dvorak
 check "US Dvorak keymap: 0xf0020409 00010409, 0x10 is VK_OEM_7" "$(run device.exe "")" "HKL f0020409 NAME 00010409 SC10 de"
 keymap se ""
