@@ -16,6 +16,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* WM_STREAM_PRIORITY_RECORD is 2-byte packed in the Windows SDK (wmsdkidl.h: pshpack2, 6 bytes; Wine 12's
+ * wmsdkidl.idl too); mingw-w64's header leaves it unpacked (8 bytes), so the probe uses its own */
+#pragma pack(push, 2)
+typedef struct { WORD wStreamNumber; BOOL fMandatory; } PRIO_RECORD;
+#pragma pack(pop)
+
 static int failures;
 static void check(int ok, const char *what)
 {
@@ -352,7 +358,7 @@ static void test_lists(IWMProfileManager *mgr)
     IWMStreamConfig *c;
     IWMProfile3 *p3;
     IWMProfile *p;
-    WM_STREAM_PRIORITY_RECORD records[3], out[3];
+    PRIO_RECORD records[3], out[3];
     WORD numbers[4], count, n;
     DWORD bitrate, buffer, cnt;
     ULONG ref;
@@ -452,19 +458,19 @@ static void test_lists(IWMProfileManager *mgr)
     records[0].wStreamNumber = 2; records[0].fMandatory = TRUE;
     records[1].wStreamNumber = 5; records[1].fMandatory = FALSE;
     records[2].wStreamNumber = 2; records[2].fMandatory = FALSE;
-    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, records, 3), E_INVALIDARG, "SetPriorityRecords(duplicate)");
+    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)records, 3), E_INVALIDARG, "SetPriorityRecords(duplicate)");
     records[2].wStreamNumber = 0;
-    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, records, 3), E_INVALIDARG, "SetPriorityRecords(stream 0)");
-    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, records, 2), S_OK, "SetPriorityRecords(2)");
+    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)records, 3), E_INVALIDARG, "SetPriorityRecords(stream 0)");
+    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)records, 2), S_OK, "SetPriorityRecords(2)");
     count = 1;
-    CHECK_HR(IWMStreamPrioritization_GetPriorityRecords(prio, out, &count), ASF_E_BUFFERTOOSMALL, "GetPriorityRecords short");
+    CHECK_HR(IWMStreamPrioritization_GetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)out, &count), ASF_E_BUFFERTOOSMALL, "GetPriorityRecords short");
     count = 3;
-    CHECK_HR(IWMStreamPrioritization_GetPriorityRecords(prio, out, &count), S_OK, "GetPriorityRecords");
+    CHECK_HR(IWMStreamPrioritization_GetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)out, &count), S_OK, "GetPriorityRecords");
     CHECKF(count == 2 && out[0].wStreamNumber == 2 && out[0].fMandatory && out[1].wStreamNumber == 5 && !out[1].fMandatory,
             "records stored in order");
-    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, records, 1), S_OK, "SetPriorityRecords(1)");
+    CHECK_HR(IWMStreamPrioritization_SetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)records, 1), S_OK, "SetPriorityRecords(1)");
     count = 3;
-    IWMStreamPrioritization_GetPriorityRecords(prio, out, &count);
+    IWMStreamPrioritization_GetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)out, &count);
     CHECKF(count == 1, "records replaced (%u)", count);
     CHECK_HR(IWMProfile3_SetStreamPrioritization(p3, NULL), E_INVALIDARG, "SetStreamPrioritization(NULL)");
     CHECK_HR(IWMProfile3_SetStreamPrioritization(p3, prio), S_OK, "SetStreamPrioritization");

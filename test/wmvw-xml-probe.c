@@ -13,6 +13,12 @@
 #include <stdio.h>
 #include <string.h>
 
+/* WM_STREAM_PRIORITY_RECORD is 2-byte packed in the Windows SDK (wmsdkidl.h: pshpack2, 6 bytes; Wine 12's
+ * wmsdkidl.idl too); mingw-w64's header leaves it unpacked (8 bytes), so the probe uses its own */
+#pragma pack(push, 2)
+typedef struct { WORD wStreamNumber; BOOL fMandatory; } PRIO_RECORD;
+#pragma pack(pop)
+
 #ifndef ASF_E_BUFFERTOOSMALL
 #define ASF_E_BUFFERTOOSMALL ((HRESULT)0xc00d07d1)
 #endif
@@ -80,7 +86,7 @@ static IWMProfile *build_profile(void)
     IWMMutualExclusion *mutex;
     IWMBandwidthSharing *sharing;
     IWMStreamPrioritization *prio;
-    WM_STREAM_PRIORITY_RECORD rec[2] = {{2, TRUE}, {5, FALSE}};
+    PRIO_RECORD rec[2] = {{2, TRUE}, {5, FALSE}};
     unsigned int i;
 
     for (i = 0; i < sizeof(video_fmt); i++) video_fmt[i] = i * 7 + 3;
@@ -111,7 +117,7 @@ static IWMProfile *build_profile(void)
     IWMProfile3_AddBandwidthSharing(p3, sharing);
     IWMBandwidthSharing_Release(sharing);
     IWMProfile3_CreateNewStreamPrioritization(p3, &prio);
-    IWMStreamPrioritization_SetPriorityRecords(prio, rec, 2);
+    IWMStreamPrioritization_SetPriorityRecords(prio, (WM_STREAM_PRIORITY_RECORD *)rec, 2);
     IWMProfile3_SetStreamPrioritization(p3, prio);
     IWMStreamPrioritization_Release(prio);
     IWMProfile3_Release(p3);
@@ -265,14 +271,14 @@ static void test_roundtrip(void)
     }
     {
         IWMStreamPrioritization *pr;
-        WM_STREAM_PRIORITY_RECORD recs[3];
+        PRIO_RECORD recs[3];
 
         hr = IWMProfile3_GetStreamPrioritization(q3, &pr);
         CHECKF(hr == S_OK, "prioritization restored (%08lx)", hr);
         if (hr == S_OK)
         {
             count = 3;
-            IWMStreamPrioritization_GetPriorityRecords(pr, recs, &count);
+            IWMStreamPrioritization_GetPriorityRecords(pr, (WM_STREAM_PRIORITY_RECORD *)recs, &count);
             CHECKF(count == 2 && recs[0].wStreamNumber == 2 && recs[0].fMandatory && recs[1].wStreamNumber == 5 && !recs[1].fMandatory,
                     "priority records restored");
             IWMStreamPrioritization_Release(pr);
