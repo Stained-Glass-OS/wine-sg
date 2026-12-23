@@ -28,6 +28,9 @@ trap cleanup EXIT INT TERM
 TMPDIR=/var/tmp "$MINGW" -O1 -o "$T/nodriver-probe.exe" "$HERE/nodriver-probe.c" -lole32 -luuid \
     || { fail "probe did not build"; exit 1; }
 timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1; "$WINESERVER" -w
+# Wine 12's mmdevapi loads a driver's unix library itself (upstream f180045107): the dll overrides
+# above no longer keep a driver out. No driver chosen, the way winecfg records it: Audio = "".
+timeout -s KILL 60 "$WINE" reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d '' /f >/dev/null 2>&1; "$WINESERVER" -w
 timeout -s KILL 40 "$WINE" "$T/nodriver-probe.exe" 2>/dev/null | tr -d '\r' > "$T/o"
 grep -q '^register 0$' "$T/o" && pass "a device notification client is registered" || fail "registering: $(tr '\n' ' ' < "$T/o")"
 grep -q '^default 0x80070490$' "$T/o" && pass "the program goes on: no default output (E_NOTFOUND), as with no audio device" \
