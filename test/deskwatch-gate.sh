@@ -41,10 +41,10 @@ timeout 120 "$WINE" "$T/probe.exe" 1 >/dev/null 2>&1
 "$WINESERVER" -w
 "$WINE" explorer /desktop=shell,1024x768 >/dev/null 2>&1 &
 i=0; while [ $i -lt 60 ]; do
-    EP=$(ps -eo pid,args | awk '$2 ~ /explorer\.exe$/ && $3 ~ /desktop=shell/ {print $1; exit}')
+    EP=$(sg_own_pids explorer.exe '/desktop=shell' | head -1)   # this gate's, never the person's
     [ -n "$EP" ] && break; sleep 0.5; i=$((i + 1))
 done
-SP=$(ps -eo pid,args | awk -v s="$WINESERVER" '$2 == s || $2 ~ /\/wineserver$/ {print $1; exit}')
+SP=$(sg_own_pids wineserver | head -1)
 [ -n "$EP" ] && [ -n "$SP" ] || { fail "no explorer ($EP) or server ($SP)"; exit 1; }
 sleep 4
 anon() { awk '/^Pss_Anon:/{print $2}' "/proc/$1/smaps_rollup" 2>/dev/null; }

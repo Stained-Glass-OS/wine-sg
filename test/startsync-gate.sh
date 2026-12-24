@@ -162,7 +162,8 @@ shell() {   # shell SESSION: the person's shell of that sign-in, in the backgrou
         >> "$T/explorer-$1.out" 2>&1 </dev/null &)
 }
 stop_shell() {
-    sudo -n -u "$SG_OTHER" pkill -KILL -x explorer.exe 2>/dev/null
+    # this gate's shell only (its prefix): never another explorer of $SG_OTHER's (sg-own.sh)
+    sudo -n -u "$SG_OTHER" env WINEPREFIX="$PFX" sh -c '. "$1"; sg_kill_own -KILL explorer.exe' _ "$SG_OWN_SH" 2>/dev/null
     sleep 2
 }
 shell 21

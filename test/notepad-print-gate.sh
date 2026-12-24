@@ -125,12 +125,12 @@ python3 -c "
 import sys
 open(sys.argv[1], 'w', newline='').write(''.join('printed line %d of the notes\r\n' % i for i in range(1, 121)))" "$C/t/notes.txt"
 
-np_running() { pgrep -x notepad.exe >/dev/null; }
+np_running() { [ -n "$(sg_own_pids notepad.exe)" ]; }   # this gate's Notepad, never the person's
 # closed as a person would (it saves its settings on the way out)
 np_quit() {
     "$WINE" 'C:\probe.exe' close >/dev/null 2>&1
     i=0; while np_running && [ $i -lt 30 ]; do sleep 0.3; i=$((i + 1)); done
-    pkill -x notepad.exe
+    sg_kill_own notepad.exe
 }
 bar() { "$WINE" 'C:\probe.exe' | tr -d '\r' > "$T/bar.out"; }
 # the share of dark pixels in a rectangle of the screen: file l t r b

@@ -53,13 +53,14 @@ cp "$T/holddesk-probe.exe" "$WINEPREFIX/drive_c/"
 cat > "$T/session.sh" <<EOF2
 #!/bin/sh
 cd "$WINEPREFIX/drive_c"
+. "$SG_OWN_SH"   # sg_kill_own: this gate's explorer only, never the person's
 desk() { xwininfo -root -tree | awk '/"shell - Wine Desktop"/ { print \$1; exit }'; }
 "$WINE" explorer /desktop=shell,800x600 > "$T/explorer1.out" 2>&1 &
 sleep 6
 "$WINE" holddesk-probe.exe 90 > /dev/null 2>&1 &
 sleep 3
 desk > "$T/desk1"
-pkill -KILL -x explorer.exe
+sg_kill_own -KILL explorer.exe
 sleep 3
 # another X client takes the dead shell's client ids (as in a session, where
 # others connect between): the restarted shell's windows get other ids
@@ -77,7 +78,7 @@ d=\$(desk); echo "\$d" > "$T/desk2"
 # the dead one's ids, its desktop window the same id as the dead one's
 # (Xwayland did, in a session: patches/sg/0770)
 sleep 2
-pkill -KILL -x explorer.exe
+sg_kill_own -KILL explorer.exe
 sleep 3
 "$WINE" explorer /desktop=shell,800x600 > "$T/explorer3.out" 2>&1 &
 i=0; while [ \$i -lt 40 ] && [ -z "\$(desk)" ]; do sleep 0.5; i=\$((i + 1)); done

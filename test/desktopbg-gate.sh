@@ -43,6 +43,7 @@ cp "$T/desktopbg-probe.exe" "$WINEPREFIX/drive_c/"
 cat > "$T/session.sh" <<EOF
 #!/bin/sh
 cd "$WINEPREFIX/drive_c"
+. "$SG_OWN_SH"   # sg_own_pids: this gate's processes only, never the person's explorer
 "$WINE" explorer /desktop=shell,800x600 > "$T/explorer.out" 2>&1 &
 sleep 6
 "$WINE" desktopbg-probe.exe &
@@ -53,7 +54,7 @@ i=0; while [ \$i -lt 40 ]; do
 done
 sleep 3
 echo "\$w" > "$T/probewin"
-pids="\$(pgrep -f 'explorer.exe /desktop=shell') \$(pgrep -f 'desktopbg-probe.exe')"
+pids="\$(sg_own_pids explorer.exe '/desktop=shell') \$(sg_own_pids desktopbg-probe.exe)"
 echo \$pids > "$T/pids"
 kill -STOP \$pids
 import -window root "$T/before.png"

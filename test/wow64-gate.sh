@@ -105,7 +105,8 @@ fi
 wine_env "$WINE" 'C:\windows\syswow64\cmd.exe' /c "ping -n 30 127.0.0.1" >/dev/null 2>&1 &
 BG=$!
 for _ in $(seq 1 30); do
-    PID=$(pgrep -f 'syswow64\\cmd.exe' | head -1) && [[ -n "$PID" ]] && break
+    # this gate's own (its prefix), never another 32-bit cmd.exe on the machine
+    PID=$(WINEPREFIX="$PFX" sg_own_pids cmd.exe 'syswow64' | head -1) && [[ -n "$PID" ]] && break
     sleep 1
 done
 
@@ -129,7 +130,7 @@ else
     fail "could not find the running 32-bit process to inspect"
 fi
 kill "$BG" 2>/dev/null || true
-pkill -f 'syswow64\\cmd.exe' 2>/dev/null || true
+WINEPREFIX="$PFX" sg_kill_own cmd.exe 'syswow64' || true
 
 echo
 if [[ "$FAILED" -eq 0 ]]; then echo "RESULT: PASS"; else echo "RESULT: FAIL"; fi

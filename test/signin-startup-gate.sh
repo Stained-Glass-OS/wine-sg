@@ -48,13 +48,14 @@ printf 'echo x>>C:\\m\\folder.txt\r\n' > "$S/folder.bat"
 cat > "$T/session.sh" <<EOF2
 #!/bin/sh
 cd "$WINEPREFIX/drive_c"
+. "$SG_OWN_SH"   # sg_kill_own: this gate's explorer only, never the person's
 shell() {
     XDG_SESSION_ID=\$1 "$WINE" explorer /desktop=shell,800x600 > "$T/explorer-\$2.out" 2>&1 &
     sleep \${3:-12}
     # the shell still there once its programs started (a thread of its own for
     # them took the shell down: a second explorer took over)
     xwininfo -root -tree | grep -q '"shell - Wine Desktop"' && echo alive > "$T/alive-\$2" || echo gone > "$T/alive-\$2"
-    pkill -KILL -x explorer.exe ; sleep 2
+    sg_kill_own -KILL explorer.exe ; sleep 2
     for f in hklm64 hklm32 hkcu off once folder; do printf '%s=%s ' \$f \$(cat "$WINEPREFIX/drive_c/m/\$f.txt" 2>/dev/null | wc -l); done > "$T/count-\$2"
 }
 shell 11 a 35

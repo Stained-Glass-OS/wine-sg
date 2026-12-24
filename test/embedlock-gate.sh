@@ -80,7 +80,7 @@ for MODE in windows fs; do
     case "$s" in *exists=1*) pass "$MODE: a new Windows program still starts (and finds the taskbar)" ;; *) fail "$MODE: a new Windows program: '$s'" ;; esac
 done
 if [ $RC != 0 ] && [ -n "${EMBEDLOCK_GDB:-}" ]; then
-    EP=$(pgrep -f "[e]xplorer.exe /desktop=shell,1024x700" | head -1)
+    EP=$(sg_own_pids explorer.exe /desktop=shell,1024x700 | head -1)
     X11=$(grep -m1 winex11.so /proc/$EP/maps | awk '{print $1}' | cut -d- -f1)
     echo "explorer $EP winex11 base $X11; embed_mutex +0x$(nm "$(dirname "$WINE")/dlls/winex11.drv/winex11.so" | awk '/ embed_mutex$/ {print $1}'), error_mutex +0x$(nm "$(dirname "$WINE")/dlls/winex11.drv/winex11.so" | awk '/ error_mutex$/ {print $1}')"
     for t in /proc/$EP/task/*; do echo "  $(basename $t) $(cat $t/wchan) $(cut -d' ' -f1-2 $t/syscall)"; done

@@ -9,7 +9,7 @@
 # button events (xdotool) into a window that prints MK_CONTROL / MK_SHIFT and GetKeyState for each
 # press (test/hookorder-probe.c).
 #   WINE=/opt/wine-sg/bin/wine test/hookorder-gate.sh
-# Mutant: SG_MUTANT_LL_INPUT_UNORDERED (server/queue.c).
+# Mutant: SG_MUTANT_LL_INPUT_UNORDERED (server/queue.c). Patch 8981 (10.0; on Wine 12 a fixup of 5935).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
