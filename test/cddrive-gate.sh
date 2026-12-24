@@ -1,7 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # A CD drive with discs in it, and who may use it (patches/sg/drivers/9973, 3749), in a QA VM: the signed-in
-# person (whom Linux lets use the drive: logind's ACL on /dev/sr0) opens it as \\.\X:, \\.\CdRom0 and its volume
+# person (whom Linux lets use the drive: logind's ACL on /dev/sr0) opens it as \\.\X:, \\.\CdRomN and its volume
 # name, reads its sectors, asks its table of contents and sends it SCSI commands, 64- and 32-bit; the disc
 # changes and is ejected by a program; a command Linux keeps for privileged processes is refused although Wine's
 # driver runs as the Windows system's account; another person and that account itself, whom Linux refuses the
@@ -84,11 +84,12 @@ disc() {  # disc N: the person reads disc N
     want=$(sums "$T/disc$1.iso")
     for a in 64 32; do
         OUT=$(run "$SG_CD_USER" cd$a "$L"); printf '%s\n' "$OUT" | sed 's/^/      /'
-        for o in open open_cdrom0 open_volume open_query; do is "disc $1, $a-bit: $o" "$(k $o)" ok; done
+        for o in open open_device open_volume open_query; do is "disc $1, $a-bit: $o" "$(k $o)" ok; done
         is "... the volume descriptor" "$(k magic)" "CD001 label=SGDISC$1 "
         is "... every sector, the disc's own" "$(k disc)" "$want"
         is "... its table of contents" "$(k tracks)" "1-1 data=1"
         is "... SCSI INQUIRY: a CD drive" "$(k vendor)" "QEMU     peripheral=5"
+        is "... not through a handle without write access" "$(k inquiry_readonly)" "error 5"
         [ "$(k privileged)" != ok ] && pass "... no command Linux keeps for privileged processes ($(k privileged))" ||
             fail "... a privileged SCSI command went through"
         is "... a duplicated handle" "$(k read_duplicate)" ok
@@ -98,7 +99,7 @@ disc() {  # disc N: the person reads disc N
 refused() {  # refused USER: Linux refuses USER the drive
     for a in 64 32; do
         OUT=$(run "$1" cd$a "$L")
-        for o in open open_rw open_query open_cdrom0 open_volume; do is "$1, $a-bit, is refused: $o" "$(k $o)" "error 5"; done
+        for o in open open_rw open_query open_device open_volume; do is "$1, $a-bit, is refused: $o" "$(k $o)" "error 5"; done
         is "... and reads nothing" "$(k magic)$(k disc)" ""
     done
 }

@@ -28,16 +28,16 @@ static void try_open(const char *key, const char *path, DWORD access)
 int main(int argc, char **argv)
 {
     static BYTE buffer[65536];
-    char path[] = "\\\\.\\X:", root[] = "X:\\", volume[128] = "";
+    char path[] = "\\\\.\\X:", root[] = "X:\\", volume[128] = "", device[128] = "";
     const char *what = argc > 2 ? argv[2] : "";
     STORAGE_DEVICE_NUMBER number;
-    struct { SCSI_PASS_THROUGH spt; BYTE sense[32]; BYTE data[2048]; } scsi;
+    struct { SCSI_PASS_THROUGH spt; BYTE sense[32]; BYTE data[2048]; } scsi = { { 0 } };
     PREVENT_MEDIA_REMOVAL prevent = { FALSE };
     LARGE_INTEGER pos;
     OVERLAPPED ov = { 0 };
     CDROM_TOC toc;
     DWORD n = 0, i, sum;
-    HANDLE h, dup;
+    HANDLE h, rw, dup;
     BOOL ok;
 
     path[4] = root[0] = argv[1][0];
@@ -45,7 +45,13 @@ int main(int argc, char **argv)
     try_open("open", path, GENERIC_READ);
     try_open("open_rw", path, GENERIC_READ | GENERIC_WRITE);
     try_open("open_query", path, 0);
-    try_open("open_cdrom0", "\\\\.\\CdRom0", GENERIC_READ);
+    /* its device's own name: \Device\CdRomN */
+    if (QueryDosDeviceA(path + 4, device, sizeof(device)) && !strncmp(device, "\\Device\\", 8))
+    {
+        printf("device=%s\n", device);
+        memcpy(device + 4, "\\\\.\\", 4);
+        try_open("open_device", device + 4, GENERIC_READ);
+    }
     if (GetVolumeNameForVolumeMountPointA(root, volume, sizeof(volume)) && volume[0])
     {
         volume[strlen(volume) - 1] = 0;
@@ -85,6 +91,9 @@ int main(int argc, char **argv)
     result("toc", ok);
     if (ok) printf("tracks=%u-%u data=%d\n", toc.FirstTrack, toc.LastTrack, !!(toc.TrackData[0].Control & 4));
 
+    /* IOCTL_SCSI_PASS_THROUGH is defined for a handle with read and write access */
+    if ((rw = cd_open(path, GENERIC_READ | GENERIC_WRITE, 0)) == INVALID_HANDLE_VALUE) return 1;
+    result("inquiry_readonly", DeviceIoControl(h, IOCTL_SCSI_PASS_THROUGH, &scsi, sizeof(scsi), &scsi, sizeof(scsi), &n, NULL));
     memset(&scsi, 0, sizeof(scsi));  /* INQUIRY */
     scsi.spt.Length = sizeof(scsi.spt);
     scsi.spt.CdbLength = 6;
@@ -96,7 +105,7 @@ int main(int argc, char **argv)
     scsi.spt.DataBufferOffset = scsi.data - (BYTE *)&scsi;
     scsi.spt.Cdb[0] = 0x12;
     scsi.spt.Cdb[4] = 36;
-    ok = DeviceIoControl(h, IOCTL_SCSI_PASS_THROUGH, &scsi, sizeof(scsi), &scsi, sizeof(scsi), &n, NULL);
+    ok = DeviceIoControl(rw, IOCTL_SCSI_PASS_THROUGH, &scsi, sizeof(scsi), &scsi, sizeof(scsi), &n, NULL);
     result("inquiry", ok);
     if (ok) printf("vendor=%.8s peripheral=%u\n", scsi.data + 8, scsi.data[0] & 31);
     /* a command Linux lets only a privileged process send (WRITE BUFFER: new firmware), to no buffer */
@@ -109,8 +118,9 @@ int main(int argc, char **argv)
     scsi.spt.SenseInfoOffset = (BYTE *)scsi.sense - (BYTE *)&scsi;
     scsi.spt.DataBufferOffset = scsi.data - (BYTE *)&scsi;
     scsi.spt.Cdb[0] = 0x3b;
-    ok = DeviceIoControl(h, IOCTL_SCSI_PASS_THROUGH, &scsi, sizeof(scsi), &scsi, sizeof(scsi), &n, NULL);
+    ok = DeviceIoControl(rw, IOCTL_SCSI_PASS_THROUGH, &scsi, sizeof(scsi), &scsi, sizeof(scsi), &n, NULL);
     result("privileged", ok);
+    CloseHandle(rw);
 
     if (DuplicateHandle(GetCurrentProcess(), h, GetCurrentProcess(), &dup, 0, FALSE, DUPLICATE_SAME_ACCESS))
     {

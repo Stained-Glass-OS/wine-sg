@@ -3,7 +3,11 @@
 # the fixture for test/resources-gate.sh. Needs no Microsoft tool (makepri is
 # one), so the gate runs anywhere.
 #
-#   mkpri.py OUT.pri
+#   mkpri.py OUT.pri [XBF TITLE]
+#
+# With XBF (a compiled XAML file) and TITLE the index has two differences, a library's:
+# Files/Themes/Compiled.xbf is that file, embedded, and custom/Title is TITLE
+# (test/fwkres-gate.sh).
 #
 # The resources it writes, and what the gate expects of them:
 #
@@ -24,7 +28,7 @@
 import struct
 import sys
 
-STRING, UTF8 = 0, 4
+STRING, EMBEDDED, UTF8 = 0, 2, 4
 LANGUAGE = 0
 
 
@@ -45,6 +49,10 @@ scopes = ['', 'Resources', 'Nested', 'custom', 'UidButton', 'UidText', 'Lib', 'R
 scope_parent = [0, 0, 1, 0, 1, 3, 0, 6, 7, 1]
 items = [('Greeting', 1), ('Farewell', 1), ('Deep', 2), ('Title', 3), ('Utf8', 3), ('Content', 4), ('Text', 5),
          ('Text', 8), ('Text', 9)]
+if len(sys.argv) > 2:
+    scopes += ['Files', 'Themes']
+    scope_parent += [0, len(scopes) - 2]
+    items.append(('Compiled.xbf', len(scopes) - 1))
 
 
 def hschema():
@@ -140,11 +148,15 @@ values = [
     (1, [(STRING, utf16z('Library text'), True)]),
     (1, [(STRING, utf16z('Application text'), True)]),
 ]
+if len(sys.argv) > 2:
+    values[3] = (1, [(STRING, utf16z(sys.argv[3]), True)])
+    with open(sys.argv[2], 'rb') as xbf:
+        values.append((1, [(EMBEDDED, xbf.read(), False)]))
 SEC_DESC, SEC_SCHEMA, SEC_DECN, SEC_MAP, SEC_DATA = range(5)
 
 
 def res_map():
-    types = [STRING, UTF8]
+    types = [STRING, UTF8] + ([EMBEDDED] if len(sys.argv) > 2 else [])
     strings = b''
     data_items = []
     cands = b''
