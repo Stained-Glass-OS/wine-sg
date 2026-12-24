@@ -1,0 +1,153 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] server, win32u: a thread woken from waiting for its messages is not hung (1128)
+
+Re-port of the dropped 1128 on Wine 12's shared queues (DROP DISPROVED by dropaudit1). The server does not see a
+thread wait there, so one that had been idle for five seconds was hung as soon as a message was in its queue, until it
+read it: SendMessageTimeout(SMTO_ABORTIFHUNG) dropped the message. win32u tells the server when a wait for messages has
+lasted a second, and when that wait ends (set_queue_waiting; shorter waits cost nothing). A thread is hung when it has
+not looked at its messages for five seconds and does not wait for them, as IsHungAppWindow's documentation says,
+whatever its wake masks were. Gate hungwake; mutant SG_MUTANT_HUNG_AFTER_WAIT.
+---
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 41a9667a49..0ab41846df 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -3596,6 +3596,41 @@ static inline LARGE_INTEGER *get_nt_timeout( LARGE_INTEGER *time, DWORD timeout
+     return time;
+ }
+ 
++/* Stained Glass OS (1128): tell the server that this thread waits for its messages, or has stopped */
++static void set_queue_waiting( BOOL waiting )
++{
++    SERVER_START_REQ( set_queue_waiting )
++    {
++        req->waiting = waiting;
++        wine_server_call( req );
++    }
++    SERVER_END_REQ;
++}
++
++/* NtWaitForMultipleObjects for wait_message. The server cannot see a thread wait: one that had been idle
++ * for five seconds counted as hung (is_queue_hung) as soon as a message was there, until it read it, and
++ * SMTO_ABORTIFHUNG sends to it were dropped. A wait that lasts a second is told to the server, and its end;
++ * shorter ones cost nothing and matter not. */
++static DWORD wait_idle( DWORD count, const HANDLE *handles, WAIT_TYPE type, BOOL alertable,
++                        const LARGE_INTEGER *abs, BOOL *idle )
++{
++    LARGE_INTEGER first;
++    DWORD ret;
++
++    if (!*idle)
++    {
++        NtQuerySystemTime( &first );
++        first.QuadPart += 10000000;
++        if (abs && abs->QuadPart <= first.QuadPart)
++            return NtWaitForMultipleObjects( count, handles, type, alertable, abs );
++        ret = NtWaitForMultipleObjects( count, handles, type, alertable, &first );
++        if (ret != STATUS_TIMEOUT) return ret;
++        set_queue_waiting( TRUE );
++        *idle = TRUE;
++    }
++    return NtWaitForMultipleObjects( count, handles, type, alertable, abs );
++}
++
+ /* wait for message or signaled handle */
+ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DWORD wake_mask, DWORD changed_mask, DWORD flags )
+ {
+@@ -3604,6 +3639,7 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     LARGE_INTEGER time, now, *abs;
+     void *ret_ptr;
+     ULONG ret_len;
++    BOOL idle = FALSE;
+     HANDLE event;
+     DWORD ret;
+ 
+@@ -3623,8 +3659,9 @@ static DWORD wait_message( DWORD count, const HANDLE *handles, DWORD timeout, DW
+     process_driver_events( QS_ALLINPUT, wake_mask, changed_mask );
+     if (!(changed_mask & QS_SMRESULT) && (event = get_user_thread_info()->idle_event)) NtSetEvent( event, NULL );
+ 
+-    do ret = NtWaitForMultipleObjects( count, handles, type, !!(flags & MWMO_ALERTABLE), abs );
++    do ret = wait_idle( count, handles, type, !!(flags & MWMO_ALERTABLE), abs, &idle );
+     while (ret == count - 1 && !process_driver_events( QS_ALLINPUT, wake_mask, changed_mask ));
++    if (idle) set_queue_waiting( FALSE );
+ 
+     if (HIWORD(ret)) /* is it an error code? */
+     {
+diff --git a/server/protocol.def b/server/protocol.def
+index 322686bf9c..d1a994d5ea 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -2489,6 +2489,12 @@ struct process_info
+ @END
+ 
+ 
++/* Stained Glass OS (1128): the thread has waited idle for its messages for a while, or stopped waiting */
++@REQ(set_queue_waiting)
++    int          waiting;      /* is it waiting? */
++@END
++
++
+ /* Get the current message queue status */
+ @REQ(get_queue_status)
+     unsigned int clear_bits;   /* should we clear the change bits? */
+diff --git a/server/queue.c b/server/queue.c
+index 10801392b5..0af6263501 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -151,6 +151,7 @@ struct msg_queue
+     struct thread_input   *input;           /* thread input descriptor */
+     struct hook_table     *hooks;           /* hook table */
+     int                    keystate_lock;   /* owns an input keystate lock */
++    int                    waiting;         /* its thread waits for messages, long since (1128) */
+     queue_shm_t           *shared;          /* queue in session shared memory */
+ };
+ 
+@@ -439,6 +440,7 @@ static struct msg_queue *create_msg_queue( struct thread *thread, struct thread_
+         queue->input           = (struct thread_input *)grab_object( input );
+         queue->hooks           = NULL;
+         queue->keystate_lock   = 0;
++        queue->waiting         = 0;
+         list_init( &queue->send_result );
+         list_init( &queue->callback_result );
+         list_init( &queue->pending_timers );
+@@ -1452,8 +1454,15 @@ static void cleanup_results( struct msg_queue *queue )
+ /* check if the thread owning the queue is hung (not checking for messages) */
+ static int is_queue_hung( struct msg_queue *queue )
+ {
++#ifndef SG_MUTANT_HUNG_AFTER_WAIT
++    /* Stained Glass OS (1128): a thread is hung when it has not looked at its messages for five seconds, unless
++     * it waits for them (set_queue_waiting). Whether its queue is signaled does not matter: that depends on the
++     * masks of its last look, and none are set while it is busy. */
++    return !queue->waiting && monotonic_time - queue->shared->access_time > 5 * TICKS_PER_SEC;
++#else
+     /* queue is hung if it's signaled and thread didn't access it for more than 5 seconds */
+     return get_queue_status( queue ) && monotonic_time - queue->shared->access_time > 5 * TICKS_PER_SEC;
++#endif
+ }
+ 
+ static struct object *msg_queue_get_sync( struct object *obj )
+@@ -3704,6 +3713,24 @@ DECL_HANDLER(set_queue_mask)
+ }
+ 
+ 
++/* Stained Glass OS (1128): the thread waits idle for its messages, or it has stopped: it answered until now */
++DECL_HANDLER(set_queue_waiting)
++{
++    struct msg_queue *queue = current->queue;
++
++    if (!queue) return;
++    queue->waiting = !!req->waiting;
++#ifndef SG_MUTANT_HUNG_AFTER_WAIT
++    if (req->waiting) return;
++    SHARED_WRITE_BEGIN( queue->shared, queue_shm_t )
++    {
++        shared->access_time = monotonic_time;
++    }
++    SHARED_WRITE_END;
++#endif
++}
++
++
+ /* get the current message queue status */
+ DECL_HANDLER(get_queue_status)
+ {
