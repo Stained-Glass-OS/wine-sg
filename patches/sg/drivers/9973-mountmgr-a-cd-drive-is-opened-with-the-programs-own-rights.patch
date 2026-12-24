@@ -1,0 +1,420 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] mountmgr, ntdll, server: a CD drive is opened with the program's own rights
+
+Up to Wine 10 a program that opened \\.\D: opened the Linux device itself, in its own
+process: Linux decided, by the person's rights (logind's ACL for who is signed in at
+the screen), who uses the drive. Wine 12 moved CD access to mountmgr.sys, which runs as the
+Windows system's account (sgsystem): that account has no rights on /dev/sr0, so the open
+failed with ERROR_ACCESS_DENIED for everyone (w12vm2, P2) -- and had it had any, the
+driver would have lent them to every account.
+
+- The driver never opens the drive. IRP_MJ_CREATE of a CD drive answers a success code of
+  ours (STATUS_MOUNTMGR_CDROM_DEVICE); ntdll, in the program, asks the drive's Linux path,
+  opens it as this process's user (sg_client_open, as for every file) and gives the open
+  device to the driver for this one handle. If Linux refuses, CreateFile fails with its error.
+- The driver takes only this drive (same device number) and only a really open descriptor
+  (not O_PATH, which needs no right). A handle that was given none reaches nothing.
+- FSCTL_DISMOUNT_VOLUME unmounts the disc in the program's process, as on 10.
+- Server: unmount_device takes the open device rather than a device number: with a number
+  any program could cut off every account's open files on any file system.
+- A folder set up as a CD drive (no Linux device) opens again.
+
+No device's permissions, no group and no account's rights change.
+
+Gates: test/cdowner-gate.sh (a fake drive), test/cddrive-gate.sh (QA VM: a real drive,
+discs changed, a person whom Linux refuses the drive). Mutants:
+SG_MUTANT_CD_NO_DEVICE_GIVEN (ntdll/unix/file.c), SG_MUTANT_CD_ANY_DEVICE
+(mountmgr.sys/cdrom.c).
+---
+diff --git a/dlls/mountmgr.sys/cdrom.c b/dlls/mountmgr.sys/cdrom.c
+index 02c51ac4b0..7f29aa6e81 100644
+--- a/dlls/mountmgr.sys/cdrom.c
++++ b/dlls/mountmgr.sys/cdrom.c
+@@ -113,6 +113,7 @@ typedef struct
+ #include "mountmgr.h"
+ #include "ddk/ntddcdvd.h"
+ #include "unixlib.h"
++#include "wine/server.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(cdrom);
+@@ -167,23 +168,37 @@ struct cdrom
+ NTSTATUS cdrom_open( void *args )
+ {
+     struct cdrom_open_params *params = args;
+-    unsigned int access = O_RDONLY;
++    struct stat st, dev_st;
+     struct cdrom *cdrom;
+-
+-    if (params->access & (FILE_WRITE_DATA | FILE_APPEND_DATA))
+-        access = (params->access & FILE_READ_DATA) ? O_RDWR : O_WRONLY;
++    NTSTATUS status;
++    int fd, flags;
++
++    /* Stained Glass OS: this process is the Windows system's account, which has no rights on the drive, and
++     * must not lend any: the device is the one the program opened with its own rights (ntdll's
++     * open_cdrom_device). It must be this very drive, and really open: an O_PATH descriptor says nothing of
++     * the program's rights. */
++    if ((status = wine_server_handle_to_fd( params->file, 0, &fd, NULL ))) return status;
++#ifndef O_PATH
++#define O_PATH 0
++#endif
++    if ((flags = fcntl( fd, F_GETFL )) == -1 || (flags & O_PATH) ||
++        fstat( fd, &st ) || stat( params->unix_device, &dev_st ) ||
++        (S_ISBLK( dev_st.st_mode ) ? !S_ISBLK( st.st_mode ) || st.st_rdev != dev_st.st_rdev
++                                   : st.st_dev != dev_st.st_dev || st.st_ino != dev_st.st_ino))
++    {
++#ifndef SG_MUTANT_CD_ANY_DEVICE
++        WARN( "not an open %s\n", debugstr_a(params->unix_device) );
++        close( fd );
++        return STATUS_ACCESS_DENIED;
++#endif
++    }
+ 
+     if (!(cdrom = calloc( 1, sizeof( *cdrom ))))
+-        return STATUS_NO_MEMORY;
+-
+-    /* O_NONBLOCK does not provide non-blocking behaviour on I/O, nor do we
+-     * want it; instead it allows opening a device with no medium */
+-    if ((cdrom->fd = open( params->unix_device, access | O_NONBLOCK )) < 0)
+     {
+-        WARN( "failed to open %s: %s\n", params->unix_device, strerror(errno) );
+-        return errno_to_status( errno );
++        close( fd );
++        return STATUS_NO_MEMORY;
+     }
+-
++    cdrom->fd = fd;
+     params->cdrom = cdrom;
+     return STATUS_SUCCESS;
+ }
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+index 3bf9367029..8bd7ed20ca 100644
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -3112,6 +3112,30 @@ done:
+     return status;
+ }
+ 
++/* Stained Glass OS: the Linux device of a CD drive, opened by the program itself, for the file object it was
++ * opened for. The handle is the calling process's, whoever that is: only what a program could open is taken. */
++static NTSTATUS set_cdrom_device( struct disk_device *dev, IRP *irp )
++{
++    IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
++    const struct mountmgr_cdrom_device *input = irp->AssociatedIrp.SystemBuffer;
++    struct cdrom_open_params params = { .unix_device = dev->unix_device };
++    HANDLE process;
++    NTSTATUS status;
++
++    if (irpsp->Parameters.DeviceIoControl.InputBufferLength < sizeof(*input)) return STATUS_INVALID_PARAMETER;
++    if (irpsp->FileObject->FsContext) return STATUS_ACCESS_DENIED;  /* it has one */
++    if ((status = ObOpenObjectByPointer( IoGetRequestorProcess( irp ), OBJ_KERNEL_HANDLE, NULL, PROCESS_DUP_HANDLE,
++                                         NULL, KernelMode, &process )))
++        return status;
++    status = NtDuplicateObject( process, (HANDLE)(ULONG_PTR)input->file, GetCurrentProcess(), &params.file,
++                                0, 0, DUPLICATE_SAME_ACCESS );
++    NtClose( process );
++    if (status) return status;
++    if (!(status = MOUNTMGR_CALL( cdrom_open, &params ))) irpsp->FileObject->FsContext = params.cdrom;
++    NtClose( params.file );
++    return status;
++}
++
+ static NTSTATUS WINAPI disk_ioctl( DEVICE_OBJECT *device, IRP *irp )
+ {
+     IO_STACK_LOCATION *irpsp = IoGetCurrentIrpStackLocation( irp );
+@@ -3125,8 +3149,34 @@ static NTSTATUS WINAPI disk_ioctl( DEVICE_OBJECT *device, IRP *irp )
+ 
+     EnterCriticalSection( &device_section );
+ 
++    /* Stained Glass OS: a CD drive answers only who has it open in Linux */
++    if ((dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device && !irpsp->FileObject->FsContext &&
++        irpsp->Parameters.DeviceIoControl.IoControlCode != IOCTL_MOUNTMGR_QUERY_CDROM_DEVICE &&
++        irpsp->Parameters.DeviceIoControl.IoControlCode != IOCTL_MOUNTMGR_SET_CDROM_DEVICE)
++    {
++        irp->IoStatus.Status = status = STATUS_ACCESS_DENIED;
++        LeaveCriticalSection( &device_section );
++        IoCompleteRequest( irp, IO_NO_INCREMENT );
++        return status;
++    }
++
+     switch(irpsp->Parameters.DeviceIoControl.IoControlCode)
+     {
++    case IOCTL_MOUNTMGR_QUERY_CDROM_DEVICE:
++    case IOCTL_MOUNTMGR_SET_CDROM_DEVICE:
++        if ((dev->type != DEVICE_CDROM && dev->type != DEVICE_DVD) || !dev->unix_device)
++            status = STATUS_INVALID_DEVICE_REQUEST;
++        else if (irpsp->Parameters.DeviceIoControl.IoControlCode == IOCTL_MOUNTMGR_SET_CDROM_DEVICE)
++            status = set_cdrom_device( dev, irp );
++        else if (irpsp->Parameters.DeviceIoControl.OutputBufferLength <= strlen( dev->unix_device ))
++            status = STATUS_BUFFER_TOO_SMALL;
++        else
++        {
++            strcpy( irp->AssociatedIrp.SystemBuffer, dev->unix_device );
++            irp->IoStatus.Information = strlen( dev->unix_device ) + 1;
++            status = STATUS_SUCCESS;
++        }
++        break;
+     case IOCTL_DISK_GET_DRIVE_GEOMETRY:
+     {
+         DISK_GEOMETRY info;
+@@ -3312,7 +3362,7 @@ static NTSTATUS WINAPI disk_ioctl( DEVICE_OBJECT *device, IRP *irp )
+     {
+         struct dismount_params params = {0};
+ 
+-        if (!dev->volume || !dev->volume->unix_mount)
++        if (!dev->unix_device || !dev->volume || !dev->volume->unix_mount)
+         {
+             /* FSCTL_DISMOUNT_VOLUME on a whole drive or an unmounted volume
+              * apparently succeeds and does nothing on Windows */
+@@ -3419,7 +3469,11 @@ cdrom_ioctl:
+         {
+             struct cdrom_ioctl_params params;
+ 
+-            params.cdrom = irpsp->FileObject->FsContext;
++            if (!(params.cdrom = irpsp->FileObject->FsContext))  /* a folder set up as a CD drive */
++            {
++                status = STATUS_INVALID_DEVICE_REQUEST;
++                break;
++            }
+             params.code = code;
+             params.input_size = irpsp->Parameters.DeviceIoControl.InputBufferLength;
+             params.output_size = irpsp->Parameters.DeviceIoControl.OutputBufferLength;
+@@ -3454,18 +3508,15 @@ static NTSTATUS WINAPI disk_create( DEVICE_OBJECT *device, IRP *irp )
+     struct disk_device *dev = device->DeviceExtension;
+     NTSTATUS status;
+ 
+-    if (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD)
+-    {
+-        struct cdrom_open_params params =
+-        {
+-            .unix_device = dev->unix_device,
+-            .access = stack->Parameters.Create.SecurityContext->DesiredAccess,
+-        };
+-        if (!(status = MOUNTMGR_CALL( cdrom_open, &params )))
+-            stack->FileObject->FsContext = params.cdrom;
+-    }
++    /* Stained Glass OS: the program brings the Linux device of a CD drive (set_cdrom_device); until then
++     * this handle reaches nothing of the drive */
++    stack->FileObject->FsContext = NULL;
++    EnterCriticalSection( &device_section );
++    if ((dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD) && dev->unix_device)
++        status = STATUS_MOUNTMGR_CDROM_DEVICE;
+     else
+         status = STATUS_SUCCESS;
++    LeaveCriticalSection( &device_section );
+ 
+     irp->IoStatus.Status = status;
+     IoCompleteRequest( irp, IO_NO_INCREMENT );
+@@ -3481,7 +3532,9 @@ static NTSTATUS WINAPI disk_close( DEVICE_OBJECT *device, IRP *irp )
+     /* Stained Glass OS (8431): a volume's lock and remount go with the handle that took them */
+     if (dev->type != DEVICE_CDROM && dev->type != DEVICE_DVD) return harddisk_close( device, irp );
+ 
+-    status = MOUNTMGR_CALL( cdrom_close, stack->FileObject->FsContext );
++    status = stack->FileObject->FsContext ? MOUNTMGR_CALL( cdrom_close, stack->FileObject->FsContext )
++                                          : STATUS_SUCCESS;
++    stack->FileObject->FsContext = NULL;
+ 
+     irp->IoStatus.Status = status;
+     IoCompleteRequest( irp, IO_NO_INCREMENT );
+@@ -3500,7 +3553,9 @@ static NTSTATUS WINAPI disk_read( DEVICE_OBJECT *device, IRP *irp )
+     /* Stained Glass OS (8429): a disk's raw sectors */
+     if (dev->type != DEVICE_CDROM && dev->type != DEVICE_DVD) return harddisk_read( device, irp );
+ 
+-    if (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD)
++    if (!stack->FileObject->FsContext)
++        status = dev->unix_device ? STATUS_ACCESS_DENIED : STATUS_INVALID_DEVICE_REQUEST;
++    else if (dev->type == DEVICE_CDROM || dev->type == DEVICE_DVD)
+     {
+         struct cdrom_read_params params;
+ 
+diff --git a/dlls/mountmgr.sys/unixlib.h b/dlls/mountmgr.sys/unixlib.h
+index 6e80686f26..7538a69ca7 100644
+--- a/dlls/mountmgr.sys/unixlib.h
++++ b/dlls/mountmgr.sys/unixlib.h
+@@ -219,7 +219,7 @@ struct match_unixdev_params
+ struct cdrom_open_params
+ {
+     const char *unix_device;
+-    unsigned int access;
++    HANDLE file;                  /* the device, opened by the program */
+     struct cdrom *cdrom;
+ };
+ 
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index d78273869f..63ae8513b6 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4987,9 +4987,10 @@ NTSTATUS ntdll_unmount_device( int fd, char *mount_point )
+     if (fstat( fd, &st ) == -1)
+         return STATUS_INVALID_PARAMETER;
+ 
++    wine_server_send_fd( fd );
+     SERVER_START_REQ( unmount_device )
+     {
+-        req->dev = st.st_rdev;
++        req->fd = fd;
+         status = wine_server_call( req );
+     }
+     SERVER_END_REQ;
+@@ -6981,6 +6982,52 @@ static void set_sync_iosb( IO_STATUS_BLOCK *io, NTSTATUS status, ULONG_PTR info,
+ }
+ 
+ 
++/* Stained Glass OS: where the disc in the drive is mounted; NULL if it is not */
++static char *cdrom_mount_point( dev_t dev )
++{
++    char *ret = NULL;
++#ifdef linux
++    struct mntent *entry, buffer;
++    char strings[4096];
++    struct stat st;
++    FILE *f;
++
++    if (!(f = setmntent( "/proc/self/mounts", "r" ))) return NULL;
++    while (!ret && (entry = getmntent_r( f, &buffer, strings, sizeof(strings) )))
++        if (!strncmp( entry->mnt_fsname, "/dev/", 5 ) && !stat( entry->mnt_fsname, &st ) &&
++            S_ISBLK( st.st_mode ) && st.st_rdev == dev)
++            ret = strdup( entry->mnt_dir );
++    endmntent( f );
++#endif
++    return ret;
++}
++
++/* Stained Glass OS: the Linux device of the CD drive just opened as handle, opened here so that Linux checks
++ * this program's own rights on it (Wine's CD driver runs as the Windows system's account), and handed to the
++ * driver for this handle. */
++static NTSTATUS open_cdrom_device( HANDLE handle, ACCESS_MASK access, ULONG options )
++{
++    struct mountmgr_cdrom_device params;
++    char path[PATH_MAX];
++    NTSTATUS status;
++    BOOL created;
++    HANDLE file;
++    int fd;
++
++    if ((status = sync_ioctl( handle, IOCTL_MOUNTMGR_QUERY_CDROM_DEVICE, NULL, 0, path, sizeof(path) )))
++        return NT_ERROR(status) ? status : STATUS_UNSUCCESSFUL;
++    if ((fd = sg_client_open( AT_FDCWD, path, access, FILE_OPEN, options, &created, &status )) == -1) return status;
++    status = wine_server_fd_to_handle( fd, SYNCHRONIZE, 0, &file );
++    close( fd );
++    if (status) return status;
++    params.file = wine_server_obj_handle( file );
++    status = sync_ioctl( handle, IOCTL_MOUNTMGR_SET_CDROM_DEVICE, &params, sizeof(params), NULL, 0 );
++    NtClose( file );
++    if (status && !NT_ERROR(status)) status = STATUS_UNSUCCESSFUL;
++    return status;
++}
++
++
+ static unsigned int server_open_file_object( HANDLE *ret_handle, ACCESS_MASK access, OBJECT_ATTRIBUTES *attr,
+                                              ULONG sharing, ULONG options )
+ {
+@@ -7047,6 +7094,12 @@ static unsigned int server_open_file_object( HANDLE *ret_handle, ACCESS_MASK acc
+     if (unix_fd != -1) close( unix_fd );
+ 
+     if (wait_handle) status = wait_async( wait_handle, FALSE );
++    if (status == STATUS_MOUNTMGR_CDROM_DEVICE)
++#ifndef SG_MUTANT_CD_NO_DEVICE_GIVEN
++        status = open_cdrom_device( handle, access, options );
++#else
++        status = STATUS_SUCCESS;
++#endif
+     if (status) NtClose( handle );
+     else *ret_handle = handle;
+     return status;
+@@ -8813,6 +8866,27 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
+         return server_ioctl_file( handle, event, apc, apc_context, io, code,
+                                   in_buffer, in_size, out_buffer, out_size );
+ 
++    case FSCTL_DISMOUNT_VOLUME:
++    {
++        char path[PATH_MAX], *mount_point;
++        struct stat st;
++
++        /* Stained Glass OS: a disc is unmounted with this program's own rights, as its drive is opened */
++        if (sync_ioctl( handle, IOCTL_MOUNTMGR_QUERY_CDROM_DEVICE, NULL, 0, path, sizeof(path) ))
++            return server_ioctl_file( handle, event, apc, apc_context, io, code,
++                                      in_buffer, in_size, out_buffer, out_size );
++        if ((fd = open( path, O_RDONLY | O_NONBLOCK | O_CLOEXEC )) == -1)
++        {
++            status = errno_to_status( errno );
++            break;
++        }
++        mount_point = fstat( fd, &st ) ? NULL : cdrom_mount_point( st.st_rdev );
++        status = ntdll_unmount_device( fd, mount_point );
++        free( mount_point );
++        close( fd );
++        break;
++    }
++
+     case FSCTL_LOCK_VOLUME:
+     case FSCTL_UNLOCK_VOLUME:
+         /* Stained Glass OS: a volume device answers these itself (mountmgr
+diff --git a/include/ddk/mountmgr.h b/include/ddk/mountmgr.h
+index 4eda8565ea..99c4b84d73 100644
+--- a/include/ddk/mountmgr.h
++++ b/include/ddk/mountmgr.h
+@@ -56,6 +56,19 @@ static const WCHAR MOUNTMGR_DOS_DEVICE_NAME[] = {'\\','\\','.','\\','M','o','u',
+ #define IOCTL_MOUNTMGR_DEFINE_SHELL_FOLDER CTL_CODE(MOUNTMGRCONTROLTYPE, 34, METHOD_BUFFERED, FILE_READ_ACCESS | FILE_WRITE_ACCESS)
+ #define IOCTL_MOUNTMGR_QUERY_SHELL_FOLDER  CTL_CODE(MOUNTMGRCONTROLTYPE, 35, METHOD_BUFFERED, FILE_READ_ACCESS)
+ 
++/* Stained Glass OS: a CD drive is opened by the program that uses it, with the program's own rights on the
++ * Linux device: ntdll opens the device and gives it to the driver for the device object it just opened.
++ * IRP_MJ_CREATE of a CD drive answers STATUS_MOUNTMGR_CDROM_DEVICE (a success code): the device is asked for
++ * with the first ioctl (its Unix path), handed over with the second. */
++#define STATUS_MOUNTMGR_CDROM_DEVICE       ((NTSTATUS)0x20530001)
++#define IOCTL_MOUNTMGR_QUERY_CDROM_DEVICE  CTL_CODE(MOUNTMGRCONTROLTYPE, 40, METHOD_BUFFERED, FILE_ANY_ACCESS)
++#define IOCTL_MOUNTMGR_SET_CDROM_DEVICE    CTL_CODE(MOUNTMGRCONTROLTYPE, 41, METHOD_BUFFERED, FILE_ANY_ACCESS)
++
++struct mountmgr_cdrom_device
++{
++    ULONGLONG file;  /* the caller's handle to the open Linux device */
++};
++
+ enum mountmgr_fs_type
+ {
+     MOUNTMGR_FS_TYPE_NTFS,
+diff --git a/server/fd.c b/server/fd.c
+index 12d9c5dfdd..78f593ceb4 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -3950,7 +3950,24 @@ DECL_HANDLER(set_fd_name_info)
+ 
+ DECL_HANDLER(unmount_device)
+ {
+-    unmount_device( req->dev );
++    /* Stained Glass OS: every account's open files on the device are cut off, so the client shows that it may
++     * open that device, as for the open handle this once was: a device number is no proof, nor is O_PATH */
++    struct stat st;
++    int flags, fd = thread_get_inflight_fd( current, req->fd );
++
++    if (fd == -1)
++    {
++        set_error( STATUS_INVALID_HANDLE );
++        return;
++    }
++#ifdef O_PATH
++    if ((flags = fcntl( fd, F_GETFL )) == -1 || (flags & O_PATH)) set_error( STATUS_ACCESS_DENIED );
++#else
++    if ((flags = fcntl( fd, F_GETFL )) == -1) set_error( STATUS_ACCESS_DENIED );
++#endif
++    else if (fstat( fd, &st ) == -1 || !S_ISBLK( st.st_mode )) set_error( STATUS_INVALID_PARAMETER );
++    else unmount_device( st.st_rdev );
++    close( fd );
+ }
+ 
+ /* Stained Glass OS: a file's mode set for SYSTEM or an elevated administrator although another account
+diff --git a/server/protocol.def b/server/protocol.def
+index d1a994d5ea..92451022bc 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -1941,7 +1941,7 @@ enum server_fd_type
+ 
+ /* close all files on a device to allow unmounting it */
+ @REQ(unmount_device)
+-    int          dev;           /* device number from fstat */
++    int          fd;            /* the device, opened by the client */
+ @END
+ 
+ 

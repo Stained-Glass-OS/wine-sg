@@ -56,6 +56,18 @@ series_fingerprint() {
     } | sha256sum | cut -d' ' -f1
 }
 
+# The server protocol's number, made from the protocol itself. make_requests adds one to the
+# tarball's number once, however often our requests have changed since the last release: every
+# package of one Wine version then has the same number, and wine-sg-redirect (and ntdll's own
+# check) take a running server of the old package for one the new programs can talk to. Above
+# upstream's numbers, below 2^31.
+number_server_protocol() {
+    local header=$1/include/wine/server_protocol.h sum
+    sum=$(grep -v '^#define SERVER_PROTOCOL_VERSION ' "$header" | cksum | cut -d' ' -f1)
+    sed -i "s/^#define SERVER_PROTOCOL_VERSION .*/#define SERVER_PROTOCOL_VERSION $((100000 + sum % 1000000000))/" "$header"
+    grep -q '^#define SERVER_PROTOCOL_VERSION [0-9]\{6,\}$' "$header" || { echo "no SERVER_PROTOCOL_VERSION" >&2; return 1; }
+}
+
 # Unpack the tarball and apply the series into directory $1.
 prepare_tree() {
     local dest=$1 tmp
@@ -75,6 +87,7 @@ prepare_tree() {
     log "  regenerating the server protocol, syscall tables, configure"
     (cd "$tmp/wine-$WINE_VERSION" && perl tools/make_requests && perl tools/make_specfiles &&
      autoconf -f && autoheader -f) >/dev/null
+    number_server_protocol "$tmp/wine-$WINE_VERSION"
     # our own file and folder icons' SVG sources (theme/icons.py), rendered next
     python3 "$HERE/theme/icons.py" "$tmp/wine-$WINE_VERSION" >/dev/null
     regenerate_theme_images "$tmp/wine-$WINE_VERSION"
