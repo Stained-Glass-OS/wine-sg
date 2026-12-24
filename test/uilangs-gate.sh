@@ -3,8 +3,7 @@
 # Preferred UI languages are kept and used (patches/sg/1644), 64- and 32-bit:
 # test/uilangs-probe.c sets the process's and thread's preferred UI
 # languages, reads them back with every merge flag, and loads a string in
-# three languages (test/uilangs-probe.rc) as the lists change; then the
-# user's list from the Linux LANGUAGE list. Set* kept nothing and every Get*
+# three languages (test/uilangs-probe.rc) as the lists change. Set* kept nothing and every Get*
 # returned the UI language before; GetThreadUILanguage and
 # SetThreadUILanguage were stubs.
 #
@@ -12,6 +11,9 @@
 #   WINESERVER=... when it is not beside $WINE (a build tree)
 # On Wine 12 the lists are upstream's; the rows name what each expectation comes
 # from (Windows-run tests, Microsoft's documentation) and 1644 is the rest.
+# No row has a Linux LANGUAGE list: 8362 keeps that variable (with LANG and LC_*) from Windows programs on
+# purpose, ntdll with them, so it cannot give the user's list, on 10.0 no more than on 12. The row that asked for
+# de-DE,fr-FR from LANGUAGE=de_DE:fr:en failed on both and is gone (2026-12-24).
 # Mutants (ntdll/locale.c): SG_MUTANT_PROCESS_LANGS_AS_THREAD,
 # SG_MUTANT_MERGE_USER_NEUTRAL, SG_MUTANT_FILTER_CLEARS_LANGS.
 set -u
@@ -40,10 +42,6 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 for p in p64 p32; do
     echo "== $p"
     out=$(cd "$T" && timeout -s KILL 120 "$WINE" "$T/$p.exe" 2>/dev/null </dev/null | tr -d '\r')
-    printf '%s\n' "$out"
-    printf '%s\n' "$out" | grep -qx 'RESULT: PASS' || RC=1
-    echo "== $p, LANGUAGE=de_DE:fr:en"
-    out=$(cd "$T" && LANGUAGE=de_DE:fr:en timeout -s KILL 120 "$WINE" "$T/$p.exe" user en-US,de-DE,fr-FR 2>/dev/null </dev/null | tr -d '\r')
     printf '%s\n' "$out"
     printf '%s\n' "$out" | grep -qx 'RESULT: PASS' || RC=1
 done

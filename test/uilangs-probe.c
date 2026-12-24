@@ -4,8 +4,8 @@
  * returned the UI language ("returning a dummy value"); GetThreadUILanguage
  * and SetThreadUILanguage were stubs. Now the thread's and process's lists
  * are kept, the merge flags build the list the resource loader uses, the
- * user's list comes from the MUI override, the language list or the Linux
- * LANGUAGE list, and resources are loaded in the thread's or process's
+ * user's list comes from the MUI override or the language list, and
+ * resources are loaded in the thread's or process's
  * preferred language (LoadString, FindResource).
  *
  * What the rows expect comes from (named beside each row corrected for Wine 12):
