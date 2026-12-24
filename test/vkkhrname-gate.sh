@@ -1,6 +1,6 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# vkGetDeviceBufferMemoryRequirementsKHR reaches the host's KHR function (patches/sg/win32u/8988): on a device of a
+# vkGetDeviceBufferMemoryRequirementsKHR reaches the host's KHR function (patches/sg/win32u/8963): on a device of a
 # Vulkan 1.2 instance with VK_KHR_maintenance4 only that one exists, and Wine 12 called the core-named one, a null
 # pointer (Blender 5.3 ended at its start). With 1.3, where both exist, too. 64- and 32-bit, on lavapipe (software
 # Vulkan), Xvfb; test/vkkhrname-probe.c.

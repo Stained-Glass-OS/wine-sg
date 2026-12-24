@@ -1,5 +1,5 @@
 /* vkkhrname-probe.c [MINOR]: vkGetDeviceBufferMemoryRequirementsKHR on a Vulkan 1.MINOR (2) instance's device with
- * VK_KHR_maintenance4, as Blender 5.x calls it (patches/sg/win32u/8988; test/vkkhrname-gate.sh). By w12apps1. */
+ * VK_KHR_maintenance4, as Blender 5.x calls it (patches/sg/win32u/8963; test/vkkhrname-gate.sh). By w12apps1. */
 #include <windows.h>
 #include <stdio.h>
 #define VK_NO_PROTOTYPES

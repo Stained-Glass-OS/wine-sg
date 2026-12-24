@@ -1,4 +1,4 @@
-/* menubarlayout-probe.c: a menu bar's layout (patches/sg/win32u/8987; test/menubarlayout-gate.sh). Owner-drawn bar items; what
+/* menubarlayout-probe.c: a menu bar's layout (patches/sg/win32u/8962; test/menubarlayout-gate.sh). Owner-drawn bar items; what
  * GetMenuItemRect, MenuItemFromPoint and WM_NCCALCSIZE may do. A crash leaves no "done" line. By w12apps1. */
 #include <windows.h>
 #include <stdio.h>

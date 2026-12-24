@@ -1,7 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # A menu bar's size is computed without painting it, and its owner-drawn items are measured without the user lock
-# (patches/sg/win32u/8987): Wine 12 drew the bar in WM_NCCALCSIZE (PeaZip lost its title bar and menu) and sent
+# (patches/sg/win32u/8962): Wine 12 drew the bar in WM_NCCALCSIZE (PeaZip lost its title bar and menu) and sent
 # WM_MEASUREITEM under the lock from GetMenuItemRect and MenuItemFromPoint (MPC-HC ended at its start). 64- and
 # 32-bit, Xvfb; test/menubarlayout-probe.c.
 #   WINE=/opt/wine-sg/bin/wine test/menubarlayout-gate.sh

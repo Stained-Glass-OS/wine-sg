@@ -6,7 +6,8 @@
 # outline of where it goes while held there; dragged away by its title bar it gets back its height
 # (0983's mark); a side border dragged to the edge does nothing of the kind. A double-click on the
 # top or bottom border does the same (win32u defwnd.c).
-# Mutants: explorer -DSG_MUTANT_NO_VERTICAL_SNAP, win32u -DSG_MUTANT_NO_VERTICAL_DBLCLK.
+# Mutants: explorer -DSG_MUTANT_NO_VERTICAL_SNAP, win32u -DSG_MUTANT_NO_VERTICAL_DBLCLK,
+# explorer -DSG_MUTANT_DBLCLK_SNAP_MINIMIZES (Win+Down after a double-click minimized the window).
 #
 #   WINE=/opt/wine-sg/bin/wine test/vsnap-gate.sh
 set -u
@@ -91,6 +92,8 @@ sleep 3
 P rect Dbl
 set -- \$(R Dbl)
 xdotool mousemove \$(( (\$1 + \$3) / 2 )) \$(( \$2 + 2 )); sleep 0.3; xdotool click --repeat 2 --delay 90 1; sleep 1.5; P rect Dbl
+# ... and Win+Down gives back the height and place it had
+xdotool key super+Down; sleep 1.5; P rect Dbl
 "$WINE" vdesk-probe.exe closewin Dbl >/dev/null 2>&1; sleep 1
 "$WINE" vdesk-probe.exe window Dbl2 560 260 >/dev/null 2>&1 &
 sleep 3
@@ -138,6 +141,8 @@ $(rect Dbl 1)
 W
 [ "$(rect Dbl 2)" = "$l,$wt,$r,$wb" ] && pass "a double-click on the top border: the whole height, as on Windows" \
     || fail "double-click on the top border: $(rect Dbl 2), not $l,$wt,$r,$wb"
+[ "$(rect Dbl 3)" = "$l,$t,$r,$b" ] && pass "Win+Down after it: the height and place from before, not minimized (GitHub #44)" \
+    || fail "Win+Down after a double-click: $(rect Dbl 3), not $l,$t,$r,$b"
 IFS=, read -r l t r b <<W
 $(rect Dbl2 1)
 W
