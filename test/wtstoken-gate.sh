@@ -16,9 +16,13 @@
 #     Galaxy's: ERROR_NO_TOKEN while the console stayed SYSTEM's)
 #  5. (decide1) the session WTSEnumerateSessions lists as active is the user's,
 #     and SYSTEM gets its token from it; another user is refused
+#  6. (8986, i1745) a session whose first process is one SYSTEM puts there (its
+#     winlogon.exe, started by sg-lockd before the person's first program): the
+#     console goes to it, stays when the person's programs start, and goes back
+#     when all of them have ended. A user's program cannot join a session.
 # Exit 77 without the accounts or passwordless sudo.
 # Mutants: SG_MUTANT_SESSION_TOKEN_FOR_ALL (server/token.c),
-# SG_MUTANT_CONSOLE_STAYS_SYSTEM (server/process.c).
+# SG_MUTANT_CONSOLE_STAYS_SYSTEM, SG_MUTANT_CONSOLE_JOIN_UNSEEN (server/process.c).
 #   WINE=... WINESERVER=... test/wtstoken-gate.sh
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -146,6 +150,29 @@ wait "$h2"
 for i in $(seq 30); do c3=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE); [ "$c3" = "$s1" ] && break; sleep 1; done
 [ "$c3" = "$s1" ] && pass "$SG_USER2 leaves: the console is back with $SG_USER1 ($s1)" \
     || fail "after $SG_USER2 left the console is $c3, $SG_USER1 is $s1"
+
+# 6. SYSTEM's program first in the user's session, as each session's winlogon.exe
+join() {   # ACCOUNT SECONDS OUT: its program, asking for SG_USER2's session
+    sudo -n -u "$1" env SG_SESSION_UID="$(id -u "$SG_USER2")" WINEPREFIX="$PFX" WINESERVER="$WINESERVER" WINEDEBUG=-all \
+        WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" HOME="$W/home-$1" \
+        timeout -s KILL 120 "$WINE" 'C:\wtstoken-probe.exe' hold "$2" > "$3" 2>/dev/null &
+    for i in $(seq 90); do grep -q HELD "$3" 2>/dev/null && break; sleep 1; done
+}
+console_is() { for i in $(seq 40); do c=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE); [ "$c" = "$1" ] && return 0; sleep 1; done; return 1; }
+join "$SG_USER1" 5 "$W/refused.out"; j=$!
+sr=$(v "$(tr -d '\r' < "$W/refused.out")" SESSION); c4=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE)
+[ "$sr" = "$s1" ] && [ "$c4" = "$s1" ] && pass "a user's program that asks for $SG_USER2's session stays in its own, the console where it was" \
+    || fail "$SG_USER1's program asking for session $s2 is in $sr, the console is $c4"
+wait "$j"
+join "$SG_SYSTEM" 30 "$W/wl.out"; j=$!
+sj=$(v "$(tr -d '\r' < "$W/wl.out")" SESSION); c5=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE)
+[ -n "$s2" ] && [ "$sj" = "$s2" ] && [ "$c5" = "$s2" ] && pass "SYSTEM's program first in $SG_USER2's session ($s2): the console is there" \
+    || fail "SYSTEM's program is in session $sj ($SG_USER2's is $s2), the console is $c5"
+as "$SG_USER2" timeout -s KILL 120 "$WINE" 'C:\wtstoken-probe.exe' hold 5 > "$W/hold3.out" 2>/dev/null
+c6=$(v "$(probe "$SG_SYSTEM" console)" CONSOLE)
+[ -n "$s2" ] && [ "$c6" = "$s2" ] && pass "...and stays there as $SG_USER2's own programs come and go" || fail "with $SG_USER2's program after SYSTEM's the console is $c6"
+wait "$j"
+console_is "$s1" && pass "...and is back with $SG_USER1 when that session has ended" || fail "after $SG_USER2's session ended the console is $c, $SG_USER1 is $s1"
 
 as "$SG_USER1" "$WINESERVER" -k 2>/dev/null; wait
 echo
