@@ -33,6 +33,11 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 "$WINE" reg add 'HKCU\Software\Wine\Explorer' /v Desktop /d shell /f >/dev/null 2>&1
 "$WINE" reg add 'HKCU\Software\Wine\Explorer\Desktops' /v shell /d 1024x700 /f >/dev/null 2>&1
+# No program of the person's starts the scripts here, so the foreground lock (9930; Windows' SetForegroundWindow
+# rules) refuses the second round's dialogs: the first round's typed keys are the last input, less than
+# ForegroundLockTimeout (200 s) ago, AppActivate gives False and nothing is typed. This gate is not about the
+# lock (fglock-gate.sh is): it is off, as SPI_SETFOREGROUNDLOCKTIMEOUT 0 turns it off on Windows.
+"$WINE" reg add 'HKCU\Control Panel\Desktop' /v ForegroundLockTimeout /t REG_DWORD /d 0 /f >/dev/null 2>&1
 "$WINESERVER" -w
 
 ZT='Z:'"$(printf '%s' "$T" | tr / '\\')"
