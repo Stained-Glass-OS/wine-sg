@@ -1,0 +1,423 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: [PATCH] win32u, server: the CPU address of monitored fences, fences that are not shared, events (3323)
+
+Re-port of what the dropped 3323 had and upstream 12 has not (DROP DISPROVED by dropaudit1): a monitored fence's value
+at FenceValueCPUVirtualAddress, in every process that has the fence. It is a page of a sealed memfd the server object
+keeps, so only who can open the fence (and so signal it) gets it; the program's view is read-only and below 4 GB for
+WoW64. With it, as Windows' own test wants (todo_wine removed): a fence that is not shared can be signalled and waited
+for from its initial value, a lower value needs AllowFenceRewind, hAsyncEvent is set when the value is reached
+(d3dkmt_sync_wait takes the event; its fence value is 64-bit now). Gate g-shared-kmtsync; mutants
+SG_MUTANT_KMT_FENCE_NO_ADDRESS, SG_MUTANT_KMT_FENCE_VALUE_STILL.
+---
+diff --git a/dlls/win32u/d3dkmt.c b/dlls/win32u/d3dkmt.c
+index d2f944aa0f..97035e389a 100644
+--- a/dlls/win32u/d3dkmt.c
++++ b/dlls/win32u/d3dkmt.c
+@@ -24,8 +24,10 @@
+ 
+ #include <assert.h>
+ #include <pthread.h>
++#include <fcntl.h>
+ #include <unistd.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ 
+ #include "ntstatus.h"
+ #include "ntgdi_private.h"
+@@ -163,6 +165,8 @@ struct d3dkmt_mutex
+ struct d3dkmt_sync
+ {
+     struct d3dkmt_object obj;
++    UINT64 *value;                      /* Stained Glass OS: a monitored fence's shared value, or NULL */
++    void *cpu_address;                  /* the program's read-only view of it */
+ };
+ 
+ struct d3dkmt_resource
+@@ -607,9 +611,55 @@ static struct d3dkmt_resource *get_d3dkmt_resource( D3DKMT_HANDLE handle )
+     return CONTAINING_RECORD( obj, struct d3dkmt_resource, obj );
+ }
+ 
++/* Stained Glass OS: a monitored fence's value is in a page every process that opened the fence maps:
++ * FenceValueCPUVirtualAddress. It is a sealed memfd, kept by the server object. The program's view is
++ * read-only and where a WoW64 program can address it; win32u writes through its own. */
++#define FENCE_PAGE_SIZE 0x1000
++
++static void d3dkmt_sync_unmap( struct d3dkmt_sync *sync )
++{
++    SIZE_T size = 0;
++
++    if (sync->cpu_address) NtFreeVirtualMemory( GetCurrentProcess(), &sync->cpu_address, &size, MEM_RELEASE );
++    if (sync->value) munmap( sync->value, FENCE_PAGE_SIZE );
++    sync->cpu_address = NULL;
++    sync->value = NULL;
++}
++
++static NTSTATUS d3dkmt_sync_map( struct d3dkmt_sync *sync, int fd )
++{
++    SIZE_T size = FENCE_PAGE_SIZE;
++    NTSTATUS status;
++    void *ptr;
++
++#ifdef F_GET_SEALS
++    /* made by another process: it must not get shorter under us */
++    struct stat st;
++    int seals = fcntl( fd, F_GET_SEALS );
++
++    if (seals == -1 || !(seals & F_SEAL_SHRINK) || fstat( fd, &st ) || st.st_size < FENCE_PAGE_SIZE)
++        return STATUS_INVALID_PARAMETER;
++#else
++    return STATUS_NOT_SUPPORTED;
++#endif
++
++    ptr = mmap( NULL, FENCE_PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0 );
++    if (ptr == MAP_FAILED) return STATUS_NO_MEMORY;
++    sync->value = ptr;
++
++    if (!(status = NtAllocateVirtualMemory( GetCurrentProcess(), &sync->cpu_address, zero_bits, &size,
++                                            MEM_RESERVE | MEM_COMMIT, PAGE_READONLY )) &&
++        mmap( sync->cpu_address, FENCE_PAGE_SIZE, PROT_READ, MAP_SHARED | MAP_FIXED, fd, 0 ) == MAP_FAILED)
++        status = STATUS_NO_MEMORY;
++    if (status) d3dkmt_sync_unmap( sync );
++    return status;
++}
++
+ static void d3dkmt_sync_free( struct d3dkmt_sync *sync )
+ {
+-    if (sync) d3dkmt_object_free( &sync->obj );
++    if (!sync) return;
++    d3dkmt_sync_unmap( sync );
++    d3dkmt_object_free( &sync->obj );
+ }
+ 
+ static NTSTATUS d3dkmt_sync_alloc( struct d3dkmt_sync **ret )
+@@ -636,6 +686,40 @@ done:
+     return status;
+ }
+ 
++/* create a monitored fence; it has a server object even when it is not shared: the CPU signals and waits for it */
++static NTSTATUS d3dkmt_monitored_fence_create( UINT64 value, BOOL shared, struct d3dkmt_sync **ret )
++{
++    struct fd_desc fd_desc = {.type = FD_FENCE};
++    struct d3dkmt_sync *sync;
++    NTSTATUS status;
++    int fd = -1;
++
++    *ret = NULL;
++#if defined(HAVE_MEMFD_CREATE) && defined(F_ADD_SEALS)
++    fd = memfd_create( "d3dkmt-fence", MFD_CLOEXEC | MFD_ALLOW_SEALING );
++#endif
++    if (fd == -1) return STATUS_NOT_SUPPORTED;
++    if (ftruncate( fd, FENCE_PAGE_SIZE ) || pwrite( fd, &value, sizeof(value), 0 ) != sizeof(value)
++#ifdef F_ADD_SEALS
++        || fcntl( fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL )
++#endif
++        )
++    {
++        close( fd );
++        return STATUS_NO_MEMORY;
++    }
++
++    if (!(status = d3dkmt_object_alloc( sizeof(*sync), D3DKMT_SYNC, (void **)&sync )))
++    {
++        if ((status = d3dkmt_sync_map( sync, fd )) ||
++            (status = d3dkmt_object_create( &sync->obj, fd, fd_desc, value, shared, NULL, 0 )))
++            d3dkmt_sync_free( sync );
++        else *ret = sync;
++    }
++    close( fd );
++    return status;
++}
++
+ static NTSTATUS d3dkmt_sync_open( D3DKMT_HANDLE global, HANDLE handle, struct d3dkmt_sync **ret )
+ {
+     struct d3dkmt_sync *sync;
+@@ -644,6 +728,17 @@ static NTSTATUS d3dkmt_sync_open( D3DKMT_HANDLE global, HANDLE handle, struct d3
+ 
+     if ((status = d3dkmt_object_alloc( sizeof(*sync), D3DKMT_SYNC, (void **)&sync ))) goto done;
+     if ((status = d3dkmt_object_open( &sync->obj, global, handle, NULL, &dummy ))) d3dkmt_sync_free( sync );
++    else if (sync->obj.fd_desc.type == FD_FENCE)
++    {
++        int fd;
++
++        if (!(status = wine_server_handle_to_fd( sync->obj.handle, GENERIC_ALL, &fd, NULL )))
++        {
++            status = d3dkmt_sync_map( sync, fd );
++            close( fd );
++        }
++        if (status) d3dkmt_sync_free( sync );
++    }
+ done:
+     *ret = status ? NULL : sync;
+     return status;
+@@ -2587,11 +2682,23 @@ NTSTATUS WINAPI NtGdiDdDDICreateSynchronizationObject2( D3DKMT_CREATESYNCHRONIZA
+     if (params->Info.Type == D3DDDI_CPU_NOTIFICATION && !params->Info.CPUNotification.Event) return STATUS_INVALID_HANDLE;
+     if (params->Info.Flags.NtSecuritySharing && !params->Info.Flags.Shared) return STATUS_INVALID_PARAMETER;
+ 
+-    if (!params->Info.Flags.Shared) status = d3dkmt_sync_alloc( &sync );
++    if (params->Info.Type == D3DDDI_MONITORED_FENCE)
++        status = d3dkmt_monitored_fence_create( params->Info.MonitoredFence.InitialFenceValue,
++                                                params->Info.Flags.NtSecuritySharing, &sync );
++    else if (!params->Info.Flags.Shared) status = d3dkmt_sync_alloc( &sync );
+     else status = d3dkmt_sync_create( -1, no_fd, params->Info.Flags.NtSecuritySharing, &sync );
+     if (status) return status;
+ 
+     if (params->Info.Flags.Shared) params->Info.SharedHandle = sync->obj.shared ? 0 : sync->obj.global;
++    if (params->Info.Type == D3DDDI_MONITORED_FENCE)
++    {
++#ifndef SG_MUTANT_KMT_FENCE_NO_ADDRESS
++        params->Info.MonitoredFence.FenceValueCPUVirtualAddress = sync->cpu_address;
++#else
++        params->Info.MonitoredFence.FenceValueCPUVirtualAddress = NULL;
++#endif
++        params->Info.MonitoredFence.FenceValueGPUVirtualAddress = 0;
++    }
+     params->hSyncObject = sync->obj.local;
+     return STATUS_SUCCESS;
+ }
+@@ -2637,7 +2744,7 @@ NTSTATUS WINAPI NtGdiDdDDIOpenSyncObjectFromNtHandle2( D3DKMT_OPENSYNCOBJECTFROM
+     if ((status = d3dkmt_sync_open( 0, params->hNtHandle, &sync ))) return status;
+ 
+     params->hSyncObject = sync->obj.local;
+-    params->MonitoredFence.FenceValueCPUVirtualAddress = 0;
++    params->MonitoredFence.FenceValueCPUVirtualAddress = sync->cpu_address;
+     params->MonitoredFence.FenceValueGPUVirtualAddress = 0;
+     return STATUS_SUCCESS;
+ }
+@@ -2728,6 +2835,17 @@ NTSTATUS WINAPI NtGdiDdDDISignalSynchronizationObjectFromCpu( const D3DKMT_SIGNA
+ 
+     if (!(sync = get_d3dkmt_sync( params->ObjectHandleArray[0] ))) return STATUS_INVALID_PARAMETER;
+ 
++    if (sync->value)
++    {
++        /* a fence only goes up, unless it may be rewound; its value is there before a waiter wakes up */
++        if (!params->Flags.AllowFenceRewind &&
++            params->FenceValueArray[0] <= __atomic_load_n( sync->value, __ATOMIC_SEQ_CST ))
++            return STATUS_INVALID_PARAMETER;
++#ifndef SG_MUTANT_KMT_FENCE_VALUE_STILL
++        __atomic_store_n( sync->value, params->FenceValueArray[0], __ATOMIC_SEQ_CST );
++#endif
++    }
++
+     SERVER_START_REQ( d3dkmt_sync_signal )
+     {
+         req->sync = sync->obj.global;
+@@ -2763,6 +2881,7 @@ NTSTATUS WINAPI NtGdiDdDDIWaitForSynchronizationObjectFromCpu( const D3DKMT_WAIT
+             req->fence_value = params->FenceValueArray[0];
+             req->wait_handle = wine_server_obj_handle( wait_handle );
+             req->wait_status = status;
++            req->event = wine_server_obj_handle( params->hAsyncEvent );
+ 
+             status = wine_server_call( req );
+             /* server never creates a new handle if one is provided, and always returns a handle if pending */
+diff --git a/dlls/win32u/tests/d3dkmt.c b/dlls/win32u/tests/d3dkmt.c
+index 46a9b40b58..8dfc46278b 100644
+--- a/dlls/win32u/tests/d3dkmt.c
++++ b/dlls/win32u/tests/d3dkmt.c
+@@ -2041,44 +2041,44 @@ static void test_D3DKMTSignalSynchronizationObject(void)
+     check_d3dkmt_local( create2.hSyncObject, &next_local );
+ 
+     status = D3DKMTWaitForSynchronizationObjectFromCpu( &wait );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+-    todo_wine ok_ret( 0, ret );
++    ok_ret( 0, ret );
+     wait_value = 1;
+     status = D3DKMTWaitForSynchronizationObjectFromCpu( &wait );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+-    todo_wine ok_ret( 0, ret );
++    ok_ret( 0, ret );
+     wait_value = 2;
+     status = D3DKMTWaitForSynchronizationObjectFromCpu( &wait );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+     ok_ret( WAIT_TIMEOUT, ret );
+ 
+     signal_value = 2;
+     status = D3DKMTSignalSynchronizationObjectFromCpu( &signal );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+-    todo_wine ok_ret( 0, ret );
++    ok_ret( 0, ret );
+ 
+     signal_value = 1;
+     status = D3DKMTSignalSynchronizationObjectFromCpu( &signal );
+     ok_nt( STATUS_INVALID_PARAMETER, status );
+     signal.Flags.AllowFenceRewind = 1;
+     status = D3DKMTSignalSynchronizationObjectFromCpu( &signal );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     signal.Flags.AllowFenceRewind = 0;
+ 
+     status = D3DKMTWaitForSynchronizationObjectFromCpu( &wait );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+     ok_ret( WAIT_TIMEOUT, ret );
+ 
+     signal_value = 2;
+     status = D3DKMTSignalSynchronizationObjectFromCpu( &signal );
+-    todo_wine ok_nt( STATUS_SUCCESS, status );
++    ok_nt( STATUS_SUCCESS, status );
+     ret = WaitForSingleObject( event, 100 );
+-    todo_wine ok_ret( 0, ret );
++    ok_ret( 0, ret );
+ 
+     destroy.hSyncObject = create2.hSyncObject;
+     status = D3DKMTDestroySynchronizationObject( &destroy );
+diff --git a/server/d3dkmt.c b/server/d3dkmt.c
+index 071db71eaa..9f05e2835a 100644
+--- a/server/d3dkmt.c
++++ b/server/d3dkmt.c
+@@ -106,6 +106,15 @@ struct d3dkmt_sync
+     struct d3dkmt_object base;
+     unsigned __int64     fence_value;    /* last signaled fence value */
+     struct list          waits;          /* list of pending keyed_waits */
++    struct list          events;         /* list of fence_events (Stained Glass OS) */
++};
++
++/* Stained Glass OS: an event to set once the fence reaches a value */
++struct fence_event
++{
++    struct list      entry;
++    unsigned __int64 value;
++    struct event    *event;
+ };
+ 
+ static void d3dkmt_sync_dump( struct object *obj, int verbose );
+@@ -526,6 +535,7 @@ static struct fd *d3dkmt_sync_get_fd( struct object *obj )
+ static void d3dkmt_sync_destroy( struct object *obj )
+ {
+     struct d3dkmt_sync *sync = (struct d3dkmt_sync *)obj;
++    struct fence_event *event, *next_event;
+     struct keyed_wait *wait, *next;
+ 
+     assert( obj->ops == &d3dkmt_sync_ops );
+@@ -537,12 +547,19 @@ static void d3dkmt_sync_destroy( struct object *obj )
+         free( wait );
+     }
+ 
++    LIST_FOR_EACH_ENTRY_SAFE( event, next_event, &sync->events, struct fence_event, entry )
++    {
++        release_object( event->event );
++        list_remove( &event->entry );
++        free( event );
++    }
++
+     if (sync->base.global) free_object_handle( sync->base.global );
+     if (sync->base.fd) release_object( sync->base.fd );
+     free( sync->base.runtime );
+ }
+ 
+-static struct d3dkmt_object *d3dkmt_sync_create( data_size_t runtime_size, const void *runtime )
++static struct d3dkmt_object *d3dkmt_sync_create( unsigned __int64 value, data_size_t runtime_size, const void *runtime )
+ {
+     struct d3dkmt_sync *object;
+ 
+@@ -552,8 +569,9 @@ static struct d3dkmt_object *d3dkmt_sync_create( data_size_t runtime_size, const
+     object->base.runtime_size    = runtime_size;
+     object->base.fd              = NULL;
+     object->base.mach_port       = 0;
+-    object->fence_value          = 0;
++    object->fence_value          = value;
+     list_init( &object->waits );
++    list_init( &object->events );
+ 
+     if (!(object->base.runtime = memdup( runtime, runtime_size )) ||
+         !(object->base.global = alloc_object_handle( &object->base )))
+@@ -630,7 +648,7 @@ DECL_HANDLER(d3dkmt_object_create)
+         if (!(object = d3dkmt_mutex_create( req->value, get_req_data_size(), get_req_data() ))) goto done;
+         break;
+     case D3DKMT_SYNC:
+-        if (!(object = d3dkmt_sync_create( get_req_data_size(), get_req_data() ))) goto done;
++        if (!(object = d3dkmt_sync_create( req->value, get_req_data_size(), get_req_data() ))) goto done;
+         break;
+     default:
+         if (!(object = d3dkmt_object_create( req->type, get_req_data_size(), get_req_data() ))) goto done;
+@@ -845,6 +863,26 @@ DECL_HANDLER(d3dkmt_sync_wait)
+ 
+     if (!(sync = d3dkmt_object_open( req->sync, D3DKMT_SYNC ))) return;
+ 
++    if (req->event)
++    {
++        struct fence_event *fence_event;
++        struct event *event;
++
++        if ((event = get_event_obj( current->process, req->event, EVENT_MODIFY_STATE )))
++        {
++            if (sync->fence_value >= req->fence_value) set_event( event );
++            else if ((fence_event = mem_alloc( sizeof(*fence_event) )))
++            {
++                fence_event->value = req->fence_value;
++                fence_event->event = (struct event *)grab_object( event );
++                list_add_tail( &sync->events, &fence_event->entry );
++            }
++            release_object( event );
++        }
++        release_object( sync );
++        return;
++    }
++
+     if (req->wait_status) set_error( req->wait_status );
+     else if (sync->fence_value >= req->fence_value) set_error( STATUS_SUCCESS );
+     else if ((reply->wait_handle = req->wait_handle)) set_error( STATUS_PENDING );
+@@ -861,6 +899,7 @@ DECL_HANDLER(d3dkmt_sync_wait)
+ /* Signal a global d3dkmt sync fence value */
+ DECL_HANDLER(d3dkmt_sync_signal)
+ {
++    struct fence_event *event, *next;
+     struct d3dkmt_sync *sync;
+     struct keyed_wait *wait;
+ 
+@@ -870,5 +909,14 @@ DECL_HANDLER(d3dkmt_sync_signal)
+     LIST_FOR_EACH_ENTRY( wait, &sync->waits, struct keyed_wait, entry )
+         if (wait->key <= sync->fence_value) signal_sync( wait->sync );
+ 
++    LIST_FOR_EACH_ENTRY_SAFE( event, next, &sync->events, struct fence_event, entry )
++    {
++        if (event->value > sync->fence_value) continue;
++        set_event( event->event );
++        release_object( event->event );
++        list_remove( &event->entry );
++        free( event );
++    }
++
+     release_object( sync );
+ }
+diff --git a/server/protocol.def b/server/protocol.def
+index e4d25679ae..322686bf9c 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -4501,6 +4501,7 @@ struct fd_desc
+ #define FD_DMA_BUF    2                 /* object uses Linux DMA-BUF fd */
+ #define FD_MACH_PORT  3                 /* object uses macOS mach_port_t / id<MTLTexture> */
+ #define FD_SHM        4                 /* object is shared memory (Stained Glass OS: include/wine/kmtshare.h) */
++#define FD_FENCE      5                 /* monitored fence, memfd with its value (Stained Glass OS) */
+ 
+ 
+ /* Create a global d3dkmt object */
+@@ -4508,7 +4509,7 @@ struct fd_desc
+     unsigned int        type;           /* d3dkmt object type */
+     int                 fd;             /* client unix fd / mach_port_t */
+     struct fd_desc      fd_desc;        /* fd-specific metadata */
+-    unsigned __int64    value;          /* initial value for keyed mutex */
++    unsigned __int64    value;          /* initial value for keyed mutex or fence */
+     VARARG(runtime,bytes);              /* client runtime data */
+ @REPLY
+     d3dkmt_handle_t     global;         /* global d3dkmt handle */
+@@ -4600,9 +4601,10 @@ struct fd_desc
+ /* Wait on a global d3dkmt sync fence value */
+ @REQ(d3dkmt_sync_wait)
+     d3dkmt_handle_t     sync;           /* sync global handle */
+-    unsigned int        fence_value;    /* fence value to wait for */
++    unsigned __int64    fence_value;    /* fence value to wait for */
+     obj_handle_t        wait_handle;    /* previously returned wait handle */
+     unsigned int        wait_status;    /* status returned from previous wait */
++    obj_handle_t        event;          /* event to set at that value, instead of a wait handle */
+ @REPLY
+     obj_handle_t        wait_handle;    /* wait handle for pending acquire */
+ @END
