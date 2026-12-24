@@ -5,7 +5,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/d3dxsavetex-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (d3dx9_36, surface.c): SG_MUTANT_D3DXSAVE_ONE_LEVEL, SG_MUTANT_D3DXSAVE_ONE_FACE, SG_MUTANT_D3DXSAVE_NO_DEPTH.
+# Mutant (d3dx9_36, d3dx_helpers.c): SG_MUTANT_DXT_EDGE_RECOMPRESSED (the rest is upstream's on Wine 12).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"

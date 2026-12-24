@@ -24,14 +24,17 @@ int main(int argc, char **argv)
         WNDCLASSA wc = {}; wc.lpfnWndProc = DefWindowProcA; wc.lpszClassName = "XprocHost";
         wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
         RegisterClassA(&wc);
-        HWND top = CreateWindowA("XprocHost", "xproc", WS_POPUP | WS_VISIBLE, 100, 100, 300, 300, 0, 0, 0, 0);
+        /* "loses": as "race", but the window has a caption and loses it: its client area moves to 0,0 */
+        bool loses = argc > 2 && !strcmp(argv[2], "loses");
+        const DWORD plain = WS_POPUP | WS_VISIBLE, framed = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU;
+        HWND top = CreateWindowA("XprocHost", "xproc", loses ? framed : plain, 100, 100, 300, 300, 0, 0, 0, 0);
         /* "lone" and "still": a top-level with no child window (a dialog) */
-        bool lone = argc > 2 && (!strcmp(argv[2], "lone") || !strcmp(argv[2], "still"));
+        bool lone = loses || argc > 2 && (!strcmp(argv[2], "lone") || !strcmp(argv[2], "still"));
         HWND child = lone ? 0 : CreateWindowA("XprocHost", "", WS_CHILD | WS_VISIBLE, 50, 50, 200, 200, top, 0, 0, 0);
         char cmd[512];
         /* "host top": render into the top-level itself (Chromium draws there
          * when it has no DirectComposition); otherwise into its child */
-        bool race = argc > 2 && !strcmp(argv[2], "race");
+        bool race = loses || argc > 2 && !strcmp(argv[2], "race");
         /* "still": the other process presents for a second only, before the caption comes (its last
          * frame must still move with the client area, as DWM shows it on Windows) */
         bool still = argc > 2 && !strcmp(argv[2], "still");
@@ -58,7 +61,7 @@ int main(int argc, char **argv)
         if (frame)
         {
             RECT wr; POINT o = { 0, 0 };
-            SetWindowLongA(top, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU);
+            SetWindowLongA(top, GWL_STYLE, loses ? plain : framed);
             SetWindowPos(top, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
             GetWindowRect(top, &wr); ClientToScreen(top, &o);
             printf("frame red=%d offset=%ld,%ld\n", red, o.x - wr.left, o.y - wr.top); fflush(stdout);

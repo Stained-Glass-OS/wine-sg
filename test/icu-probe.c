@@ -58,6 +58,8 @@ int main(void)
         void *st = (void *)GetProcAddress(LoadLibraryA("windows.storage.dll"), "SHGetKnownFolderPath");
         void *sh = (void *)GetProcAddress(LoadLibraryA("shell32.dll"), "SHGetKnownFolderPath");
         printf("apiset=%d\n", fn != NULL && (fn == st || fn == sh));
+        printf("apiset_names=%d\n", set && GetProcAddress(set, "SHGetLocalizedName") && GetProcAddress(set, "SHRemoveLocalizedName") &&
+               GetProcAddress(set, "SHSetLocalizedName") && GetProcAddress(set, "SHGetFolderPathW"));
     }
     return 0;
 }

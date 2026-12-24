@@ -12,7 +12,9 @@
 #      back (it was dropped: ok=0)
 #
 #   WINE=/opt/wine-sg/bin/wine test/hungwake-gate.sh
-#   Mutant: SG_MUTANT_HUNG_AFTER_WAIT (server/queue.c): 2 fails.
+#   3. the same with a message already in its queue; 4. posted and sent at once;
+#   5. a thread that does not read its messages for 6 s: hung, as Windows says (IsHungAppWindow)
+#   Mutant: SG_MUTANT_HUNG_AFTER_WAIT (server/queue.c): 3 and 4 fail.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -41,5 +43,13 @@ sleep 7
 r=$("$WINE" "$T/probe.exe" 2>/dev/null | tr -d '\r')
 [ "$r" = "ok=1 r=77" ] && pass "idle 7 s, woken and at work 1.5 s: not taken for hung, the message delivered ($r)" \
     || fail "idle 7 s, woken: '$r' (want ok=1 r=77; ok=0: taken for hung, the message dropped)"
+sleep 7
+r=$("$WINE" "$T/probe.exe" posted 2>/dev/null | tr -d '\r')
+[ "$r" = "ok=1 r=77" ] && pass "the same with a message already posted: delivered ($r)" || fail "idle 7 s, woken, a message posted: '$r' (want ok=1 r=77)"
+sleep 7
+r=$("$WINE" "$T/probe.exe" both 2>/dev/null | tr -d '\r')
+[ "$r" = "ok=1 r=77" ] && pass "idle 7 s, posted and sent at once: delivered ($r)" || fail "idle 7 s, posted and sent at once: '$r' (want ok=1 r=77)"
+r=$("$WINE" "$T/probe.exe" busy 2>/dev/null | tr -d '\r')
+[ "$r" = "ok=0 r=0" ] && pass "a thread that has not read its messages for 6 s is hung ($r)" || fail "busy 6 s: '$r' (want ok=0 r=0)"
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

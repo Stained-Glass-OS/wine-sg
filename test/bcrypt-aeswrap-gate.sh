@@ -5,7 +5,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/bcrypt-aeswrap-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutant: SG_MUTANT_AES_WRAP_NOTIMPL, SG_MUTANT_AES_WRAP_NO_COUNTER, SG_MUTANT_AES_UNWRAP_NO_CHECK (bcrypt/bcrypt_main.c).
+# Mutant: SG_MUTANT_AESWRAP_NO_192 (bcrypt/bcrypt_main.c: a wrapped 192-bit key is refused; the rest is upstream's).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

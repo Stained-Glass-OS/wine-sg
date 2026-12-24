@@ -48,8 +48,10 @@ static COMPARE_RESULTS WINAPI compare_ints( GENERIC_TABLE *table, void *a, void 
     return GenericEqual;
 }
 
+static BOOL alloc_fails;
 static void * WINAPI alloc_node( GENERIC_TABLE *table, LONG size )
 {
+    if (alloc_fails) return NULL;
     return HeapAlloc( GetProcessHeap(), 0, size );
 }
 
@@ -109,6 +111,16 @@ int main(void)
     p = pRtlInsertElementGenericTable( &table, &v, sizeof(int), &is_new );
     check( p != NULL && !is_new, "re-inserting an existing key is not new" );
     check( pRtlNumberGenericTableElements( &table ) == 5, "still 5 elements after a duplicate insert" );
+
+    /* the caller's allocator has no memory: NULL, nothing inserted; a key that is there needs none */
+    alloc_fails = TRUE;
+    v = 12345; b = TRUE;
+    check( pRtlInsertElementGenericTable( &table, &v, sizeof(v), &b ) == NULL && !b, "insert gives NULL when the allocator does" );
+    v = sorted[0];
+    p = pRtlInsertElementGenericTable( &table, &v, sizeof(v), &b );
+    check( p != NULL && *p == v && !b, "an existing key is still found by insert then" );
+    alloc_fails = FALSE;
+    check( pRtlNumberGenericTableElements( &table ) == 5, "still 5 elements" );
 
     /* lookup finds an existing key and nothing for a missing one */
     v = 30;

@@ -158,6 +158,45 @@ int main(void)
         IDirect3DCubeTexture9_Release(cube);
     }
 
+    /* compressed textures: every block of every level, the small ones too, is the one that was in the texture */
+    {
+        static const D3DFORMAT formats[] = { D3DFMT_DXT1, D3DFMT_DXT2, D3DFMT_DXT3, D3DFMT_DXT4, D3DFMT_DXT5 };
+        static const UINT sizes[][2] = { { 32, 32 }, { 20, 12 } };
+        UINT i, s, l, y, x;
+
+        for (s = 0; s < 2; s++) for (i = 0; i < 5; i++)
+        {
+            UINT block = formats[i] == D3DFMT_DXT1 ? 8 : 16, off = 0, blocks = 0, changed = 0;
+            static BYTE want[4096];
+            IDirect3DTexture9 *tex = NULL;
+            D3DLOCKED_RECT lr;
+            D3DSURFACE_DESC d;
+
+            hr = IDirect3DDevice9_CreateTexture(device, sizes[s][0], sizes[s][1], 0, 0, formats[i], D3DPOOL_SYSTEMMEM, &tex, NULL);
+            if (FAILED(hr)) { check(0, "DXT%u texture (%#lx)", i + 1, hr); continue; }
+            srand(9);
+            for (l = 0; l < IDirect3DTexture9_GetLevelCount(tex); l++)
+            {
+                IDirect3DTexture9_GetLevelDesc(tex, l, &d);
+                IDirect3DTexture9_LockRect(tex, l, &lr, NULL, 0);
+                for (y = 0; y < (d.Height + 3) / 4; y++) for (x = 0; x < (d.Width + 3) / 4 * block; x++)
+                    want[off++] = ((BYTE *)lr.pBits)[y * lr.Pitch + x] = rand();
+                IDirect3DTexture9_UnlockRect(tex, l);
+            }
+            hr = D3DXSaveTextureToFileInMemory(&buf, D3DXIFF_DDS, (IDirect3DBaseTexture9 *)tex, NULL);
+            if (SUCCEEDED(hr))
+            {
+                const BYTE *file = (const BYTE *)ID3DXBuffer_GetBufferPointer(buf) + 128;
+                if (ID3DXBuffer_GetBufferSize(buf) == off + 128)
+                    for (x = 0; x < off; x += block, blocks++) if (memcmp(file + x, want + x, block)) changed++;
+                ID3DXBuffer_Release(buf);
+            }
+            check(hr == D3D_OK && blocks && !changed, "DXT%u %ux%u to DDS: %u of %u blocks changed (%#lx)", i + 1,
+                  sizes[s][0], sizes[s][1], changed, blocks, hr);
+            IDirect3DTexture9_Release(tex);
+        }
+    }
+
     /* a volume texture */
     {
         IDirect3DVolumeTexture9 *vol, *back;

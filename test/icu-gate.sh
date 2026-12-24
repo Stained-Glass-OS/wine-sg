@@ -39,5 +39,6 @@ chk '^utf32_small=15 3$' "a buffer too small: U_BUFFER_OVERFLOW_ERROR, and the l
 chk '^utf32_bad=10$' "an unpaired surrogate: U_INVALID_CHAR_FOUND"
 chk '^ucnv=1$' "the converters (icuuc's) are there too"
 chk '^apiset=1$' "the api set ext-ms-win-shell32-shellfolders-l1-1-0 gives the known folders (windows.storage, as on Windows; shell32 on 10.0)"
+chk '^apiset_names=1$' "... and the localized names (SHGetLocalizedName, SHRemoveLocalizedName), as on 10.0"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC

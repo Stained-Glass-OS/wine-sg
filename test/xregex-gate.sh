@@ -8,6 +8,7 @@
 # msvcp140 (64- and 32-bit) and msvcp120 and inspects the exception raised.
 #
 #   WINE=/opt/wine-sg/bin/wine test/xregex-gate.sh
+# Mutant: SG_MUTANT_REGEX_ERROR_BARE (dlls/msvcp90/exception.c: the text is the code's name alone).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -39,6 +40,15 @@ case "$O" in "type=1 base=1 code=1 what=regex_error(error_ctype)"*) pass "msvcp1
 O=$(run p64.exe 5 msvcp120.dll); echo "      120: $O"
 case "$O" in "type=1 base=1 code=5 what=regex_error(error_paren)"*) pass "msvcp120 throws it too" ;;
     *) fail "msvcp120: $O" ;; esac
+# what() says what went wrong too, each code differently
+for m in msvcp140.dll msvcp120.dll; do
+    n=0; : > "$T/texts"
+    for c in 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14; do
+        t=$(run p64.exe $c $m | sed -n 's/.*what=regex_error(error_[a-z]*): \(..*\)$/\1/p')
+        [ -n "$t" ] && { n=$((n + 1)); echo "$t" >> "$T/texts"; }
+    done
+    [ $n = 15 ] && pass "$m: every code's text says what went wrong ($(sort -u "$T/texts" | wc -l) texts)" || fail "$m: $n of 15 codes say what went wrong"
+done
 echo
 [ "$RC" -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"
