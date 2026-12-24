@@ -127,17 +127,19 @@ int main(void)
     }
     check( pRtlEnumerateGenericTable( &table, FALSE ) == NULL, "sorted enumeration ends after the last element" );
 
-    /* RtlEnumerateGenericTableWithoutSplaying and RtlGetElementGenericTable
-     * walk in insertion order and must agree with each other */
+    /* RtlEnumerateGenericTableWithoutSplaying walks in collation order without splaying, and
+     * RtlGetElementGenericTable(i) gives the i-th element in insertion order (Wine's Windows-run ntdll
+     * rtl.c tests test_RtlEnumerateGenericTableWithoutSplaying / test_RtlGetElementGenericTable) */
     prev = NULL;
     for (i = 0; i < 5; i++)
     {
         p = pRtlEnumerateGenericTableWithoutSplaying( &table, &prev );
-        check( p != NULL && *p == values[i], "insertion-order enumeration step is in order" );
-        check( pRtlGetElementGenericTable( &table, i ) == p, "GetElementGenericTable(i) matches enumeration step i" );
+        check( p != NULL && *p == sorted[i], "enumeration without splaying is in collation order" );
+        p = pRtlGetElementGenericTable( &table, i );
+        check( p != NULL && *p == values[i], "GetElementGenericTable(i) is the i-th inserted element" );
     }
     check( pRtlEnumerateGenericTableWithoutSplaying( &table, &prev ) == NULL,
-           "insertion-order enumeration ends after the last element" );
+           "enumeration without splaying ends after the last element" );
     check( pRtlGetElementGenericTable( &table, 5 ) == NULL, "GetElementGenericTable past the end is NULL" );
 
     /* deleting the splayed-to-root element (the last one looked up, 30) and
