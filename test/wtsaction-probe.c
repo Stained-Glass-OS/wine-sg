@@ -247,21 +247,31 @@ static void other_session_tests(void)
     check(!ret && GetLastError() == RPC_S_SERVER_UNAVAILABLE, "a server we cannot reach: RPC_S_SERVER_UNAVAILABLE");
 }
 
-static int end_seen, end_logoff;
+static int end_seen, end_want_logoff;
+/* the session ending is seen as the end-of-session query reaching a window of ours; all is said before it is
+ * answered: whoever ends the session may end this process right after that */
+static const char *end_what;
+static void end_report(int logoff)
+{
+    check(end_seen, end_what);
+    if (end_seen && !end_want_logoff) check(!logoff, "it is a shutdown query");
+    printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+    fflush(stdout);
+}
 static LRESULT CALLBACK end_proc(HWND w, UINT msg, WPARAM wp, LPARAM lp)
 {
     if (msg == WM_QUERYENDSESSION)
     {
+        if (end_seen) return TRUE;
         end_seen = 1;
-        end_logoff = (lp & ENDSESSION_LOGOFF) != 0;
+        end_report((lp & ENDSESSION_LOGOFF) != 0);
         PostQuitMessage(0);
         return TRUE;
     }
     return DefWindowProcW(w, msg, wp, lp);
 }
 
-/* the session ending is seen as the end-of-session query reaching a window of ours */
-static void wait_for_end(const char *what, int want_logoff)
+static void wait_for_end(void)
 {
     MSG msg;
     DWORD t0 = GetTickCount();
@@ -271,8 +281,7 @@ static void wait_for_end(const char *what, int want_logoff)
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
         Sleep(50);
     }
-    check(end_seen, what);
-    if (end_seen && !want_logoff) check(!end_logoff, "it is a shutdown query");
+    if (!end_seen) end_report(0);
 }
 
 static void make_end_window(void)
@@ -292,22 +301,24 @@ int main(int argc, char **argv)
 
     if (argc > 1 && !strcmp(argv[1], "logoff"))
     {
+        end_what = "the session is asked to end";
+        end_want_logoff = 1;
         make_end_window();
         ret = WTSLogoffSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, FALSE);
         check(ret, "WTSLogoffSession(own session) is accepted");
-        wait_for_end("the session is asked to end", 1);
-        printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+        wait_for_end();
         return failures != 0;
     }
     if (argc > 2 && !strcmp(argv[1], "shutdown"))
     {
         int flag = atoi(argv[2]);
 
+        end_what = "the session is asked to end";
+        end_want_logoff = flag == WTS_WSD_LOGOFF;
         make_end_window();
         ret = WTSShutdownSystem(WTS_CURRENT_SERVER_HANDLE, flag);
         check(ret, "WTSShutdownSystem is accepted");
-        wait_for_end("the session is asked to end", flag == WTS_WSD_LOGOFF);
-        printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+        wait_for_end();
         return failures != 0;
     }
 
