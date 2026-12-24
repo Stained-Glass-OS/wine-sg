@@ -9,7 +9,9 @@
 #   - ActiveConnection = "..." before Open; a string that cannot connect is an error, the recordset closed
 # The driver is test/adomock-driver.c.
 #   WINE=/opt/wine-sg/bin/wine test/adoconnstr-gate.sh
-# Mutant: SG_MUTANT_ADO_CONNSTR (recordset.c: a connection string is refused again).
+#   - the string or the Connection in a variable (VBScript passes it by reference)
+# Mutant: SG_MUTANT_ADO_CONN_NO_BYREF (recordset.c: a variable is refused again),
+# SG_MUTANT_ADO_CONN_NOTHING (Nothing is refused).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -58,6 +60,14 @@ expect put 0 "ActiveConnection set to a connection string"
 expect put_type True "is a Connection object"
 expect open2 "0,Ann,31" "Open without a connection uses it, and sees the change written before"
 expect bad "True,0" "a string that cannot connect: an error, the recordset stays closed"
+expect var_put 0 "ActiveConnection set to a connection string in a variable"
+expect var_put_open "0,Ann" "and the recordset opens with it"
+expect obj_put 0 "ActiveConnection set to a Connection in a variable (without Set)"
+expect obj_put_open "0,Ann" "and the recordset opens with it"
+expect obj_set 0 "Set ActiveConnection to a Connection in a variable"
+expect obj_unset "0,True" "Set ActiveConnection = Nothing: the recordset has none"
+expect kept "Driver={SG ADO Mock},1" "the variables keep their string and their open Connection"
+expect var_open "0,Ann" "Recordset.Open with a connection string in a variable"
 expect done 1 "the script ran to the end"
 
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"

@@ -1,16 +1,17 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # G-SHARED: D3DKMT synchronization objects as Windows has them (dlls/win32u/tests/d3dkmt.c runs on Windows; Wine 12's
-# win32u implements them, so set 3323 is dropped): creation of mutex, semaphore, fence, CPU notification and monitored
+# win32u implements them; 3323 is the rest): creation of mutex, semaphore, fence, CPU notification and monitored
 # fence objects with Windows' validation; the CPU signals and waits for monitored fences only; a monitored fence shared
 # with another process by a global handle, an inherited NT handle, a named NT handle, and together with a resource and
 # its keyed mutex (one NT handle, as DXGI shares them): the child waits for the parent's values 1, 2, 3 in order and
-# answers 10.
+# answers 10. A monitored fence's value is at its CPU address, in every process that has it, and one that is not shared
+# is signalled and waited for too, also with an event (3323).
 # Probe: test/g-shared-kmtsync-probe.c, 64-bit and 32-bit, under Xvfb.
 #
 #   WINE=/opt/wine-sg/bin/wine test/g-shared-kmtsync-gate.sh
 #   WINE_INCLUDE=<wine source include dir> when the installed headers lack ddk/d3dkmthk.h
-# No mutant: upstream code (the gate shows the behaviour the dropped 3323 provided is there).
+# Mutants (dlls/win32u/d3dkmt.c): SG_MUTANT_KMT_FENCE_NO_ADDRESS, SG_MUTANT_KMT_FENCE_VALUE_STILL.
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"

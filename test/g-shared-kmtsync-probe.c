@@ -112,6 +112,9 @@ static void test_single_process(void)
 {
     NTSTATUS st;
     D3DKMT_HANDLE mutex, sem, fence, mon;
+    volatile UINT64 *cpu;
+    void *cpu_addr = NULL;
+    UINT64 value;
     HANDLE ev;
 
     /* creation */
@@ -147,8 +150,8 @@ static void test_single_process(void)
     CHECK_ST(st, 0, "semaphore");
     fence = create2(D3DDDI_FENCE, 0, 0, 0, 4, NULL, &st, NULL, NULL);
     CHECK_ST(st, 0, "fence");
-    mon = create2(D3DDDI_MONITORED_FENCE, 0, 0, 0, 1, NULL, &st, NULL, NULL);
-    CHECK_ST(st, 0, "monitored fence");
+    mon = create2(D3DDDI_MONITORED_FENCE, 0, 0, 0, 10, NULL, &st, NULL, &cpu_addr);
+    CHECK_ST(st, 0, "monitored fence at 10");
 
     /* not from the CPU */
     CHECK_ST(wait_one(mutex, 0), ST_INVALID_PARAMETER, "wait on a mutex");
@@ -158,7 +161,26 @@ static void test_single_process(void)
     CHECK_ST(wait_one(fence, 0), ST_INVALID_PARAMETER, "wait on a fence");
     CHECK_ST(signal_obj(fence, 0, 0), ST_INVALID_PARAMETER, "signal a fence");
     CHECK_ST(signal_obj(0x1234, 1, 0), ST_INVALID_PARAMETER, "signal an unknown object");
-    (void)mon;
+
+    /* a monitored fence nobody else has: its value at its CPU address, and the signals and waits of Windows' test
+     * (a lower value only with AllowFenceRewind; an event instead of a wait) */
+    CHECK((cpu = cpu_addr) && *cpu == 10, "CPU address of the monitored fence: %p", cpu_addr);
+    CHECK_ST(wait_one(mon, 10), 0, "the fence is at its initial value");
+    CHECK_ST(signal_obj(mon, 11, 0), 0, "signal the monitored fence");
+    CHECK(cpu && *cpu == 11, "the CPU address follows: %llu", cpu ? (unsigned long long)*cpu : 0);
+    CHECK_ST(signal_obj(mon, 9, 0), ST_INVALID_PARAMETER, "signal a lower value");
+    CHECK(cpu && *cpu == 11, "... changes nothing");
+    value = 11;
+    CHECK_ST(wait_objs(1, &mon, &value, FALSE, ev), 0, "wait with an event for a value that is there");
+    CHECK(WaitForSingleObject(ev, 1000) == 0, "... sets it");
+    value = 0x100000001ull;
+    CHECK_ST(wait_objs(1, &mon, &value, FALSE, ev), 0, "wait with an event for a later value");
+    CHECK_ST(signal_obj(mon, 12, 0), 0, "signal 12");
+    CHECK(WaitForSingleObject(ev, 100) == WAIT_TIMEOUT, "... does not set it");
+    CHECK_ST(signal_obj(mon, value, 0), 0, "signal the value");
+    CHECK(WaitForSingleObject(ev, 1000) == 0, "... sets it");
+    CHECK_ST(signal_obj(mon, 2, 1), 0, "signal a lower value with AllowFenceRewind");
+    CHECK(cpu && *cpu == 2, "the CPU address follows down: %llu", cpu ? (unsigned long long)*cpu : 0);
 
     {
         D3DKMT_DESTROYSYNCHRONIZATIONOBJECT d = {0};
@@ -171,6 +193,7 @@ static void test_single_process(void)
 
 static int child_main(char kind, const char *arg)
 {
+    volatile UINT64 *cpu = NULL;
     D3DKMT_HANDLE h = 0;
     NTSTATUS st;
     UINT64 v;
@@ -191,6 +214,8 @@ static int child_main(char kind, const char *arg)
         o.hDevice = device;
         CHECK_ST(pD3DKMTOpenSyncObjectFromNtHandle2(&o), 0, "child OpenSyncObjectFromNtHandle2");
         h = o.hSyncObject;
+        cpu = o.MonitoredFence.FenceValueCPUVirtualAddress;
+        CHECK(cpu != NULL, "monitored fence address in the child");
     }
     else if (kind == 's')
     {
@@ -229,6 +254,7 @@ static int child_main(char kind, const char *arg)
     {
         st = wait_one(h, v);
         CHECK_ST(st, 0, "child wait");
+        if (cpu) CHECK(*cpu >= v && *cpu <= 3, "the child's CPU address after %u: %llu", (UINT)v, (unsigned long long)*cpu);
     }
     CHECK_ST(signal_obj(h, 10, 0), 0, "child signal 10");
     printf("CHILD %s checks %d failures %d\n", failures ? "FAIL" : "OK", checks, failures);
@@ -304,12 +330,16 @@ int main(int argc, char **argv)
     /* a global shared fence */
     {
         D3DDDI_SYNCHRONIZATIONOBJECT_FLAGS f = {{0}};
+        void *cpu = NULL;
+
         f.Shared = 1;
-        fence = create2(D3DDDI_MONITORED_FENCE, f.Value, 0, 0, 0, NULL, &st, &shared, NULL);
+        fence = create2(D3DDDI_MONITORED_FENCE, f.Value, 0, 0, 0, NULL, &st, &shared, &cpu);
         CHECK_ST(st, 0, "create a shared monitored fence");
         CHECK(shared != 0, "its global handle");
         snprintf(args, sizeof(args), "-g %08x", shared);
         run_exchange(args, fence, "signal the global fence");
+        CHECK(cpu && *(volatile UINT64 *)cpu == 10, "the CPU address shows the child's value: %llu",
+              cpu ? (unsigned long long)*(volatile UINT64 *)cpu : 0);
     }
 
     /* an NT handle (inherited), and a named one */

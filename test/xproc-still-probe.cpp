@@ -69,6 +69,7 @@ int main(int argc, char **argv)
     phase("presented");
     pump(3000);
     RedrawWindow(top, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    GdiFlush();   /* the painting is on the screen when the gate looks */
     pump(500);
     phase("repainted");
     pump(5000);

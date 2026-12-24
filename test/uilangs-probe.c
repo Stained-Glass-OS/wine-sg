@@ -7,6 +7,15 @@
  * user's list comes from the MUI override, the language list or the Linux
  * LANGUAGE list, and resources are loaded in the thread's or process's
  * preferred language (LoadString, FindResource).
+ *
+ * What the rows expect comes from (named beside each row corrected for Wine 12):
+ *  [T] Wine's kernel32 locale tests, which are run on Windows
+ *      (dlls/kernel32/tests/locale.c, test_GetThreadPreferredUILanguages)
+ *  [G] learn.microsoft.com, GetThreadPreferredUILanguages
+ *  [P] learn.microsoft.com, SetProcessPreferredUILanguages
+ *  [S] learn.microsoft.com, SetThreadPreferredUILanguages
+ *  [M] learn.microsoft.com, User Interface Language Management
+ * Rows without a mark keep what Wine 10.0 with 1644 did.
  */
 #include <windows.h>
 #include <stdio.h>
@@ -75,6 +84,10 @@ int main(int argc, char **argv)
     HANDLE thread;
     HKEY key;
     BOOL ok;
+    char cmd[MAX_PATH + 32];
+    STARTUPINFOA si = { sizeof(si) };
+    PROCESS_INFORMATION pi;
+    DWORD code;
 
     pGetThread  = (void *)GetProcAddress(k32, "GetThreadPreferredUILanguages");
     pGetProcess = (void *)GetProcAddress(k32, "GetProcessPreferredUILanguages");
@@ -88,7 +101,7 @@ int main(int argc, char **argv)
         s = get(pGetUser, MUI_LANGUAGE_NAME, &count);
         printf("user: %s\n", s);
         check(argc > 2 && !strcmp(s, argv[2]), "GetUserPreferredUILanguages: the expected list");
-        printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
+        if (argc <= 3) printf("RESULT: %s\n", failures ? "FAIL" : "PASS");
         return failures != 0;
     }
 
@@ -108,7 +121,8 @@ int main(int argc, char **argv)
     s = get(pGetProcess, MUI_LANGUAGE_ID, &count);
     check(!strcmp(s, "0407,040C"), "... also as ids");
     s = get(pGetThread, MUI_LANGUAGE_NAME, &count);
-    check(!strcmp(s, "de-DE,fr-FR"), "a thread without its own sees the process's");
+    /* [G] "The default flag is MUI_MERGE_USER_FALLBACK": the thread's, the process's, the user's, the system default */
+    check(!strcmp(s, "de-DE,fr-FR,en-US"), "a thread without its own sees the process's, then the user's");
     check(!strcmp(string1(), "Hallo"), "a string loads in the process's preferred language");
 
     ok = pSetThread(MUI_LANGUAGE_ID, L"0411\0", &count);
@@ -116,7 +130,8 @@ int main(int argc, char **argv)
     s = get(pGetThread, MUI_LANGUAGE_NAME | MUI_THREAD_LANGUAGES, &count);
     check(!strcmp(s, "ja-JP"), "MUI_THREAD_LANGUAGES: the thread's alone");
     s = get(pGetThread, MUI_LANGUAGE_NAME, &count);
-    check(!strcmp(s, "ja-JP"), "no merge flags: the first list set (the thread's)");
+    /* [G] the same default */
+    check(!strcmp(s, "ja-JP,de-DE,fr-FR,en-US"), "no merge flags: merged as with MUI_MERGE_USER_FALLBACK");
     s = get(pGetThread, MUI_LANGUAGE_NAME | MUI_MERGE_USER_FALLBACK, &count);
     printf("merged: %s\n", s);
     check(!strncmp(s, "ja-JP,de-DE,fr-FR,en-US", 23), "MUI_MERGE_USER_FALLBACK: thread, process, user, system");
@@ -128,37 +143,82 @@ int main(int argc, char **argv)
 
     thread = CreateThread(NULL, 0, other_thread, other, 0, NULL);
     WaitForSingleObject(thread, 5000);
-    check(!strcmp(other, "de-DE,fr-FR"), "another thread does not see this thread's list");
+    /* [G] the same default */
+    check(!strcmp(other, "de-DE,fr-FR,en-US"), "another thread does not see this thread's list");
 
     check(SetThreadUILanguage(0x040c) == 0x040c && GetThreadUILanguage() == 0x040c, "SetThreadUILanguage sets the thread's");
     s = get(pGetThread, MUI_LANGUAGE_NAME | MUI_THREAD_LANGUAGES, &count);
     check(!strcmp(s, "fr-FR"), "... as its preferred list");
     check(!strcmp(string1(), "Hallo"), "fr-FR has no strings: the process's de-DE next");
 
+    /* [G] MUI_MERGE_SYSTEM_FALLBACK "can be used only in combination with MUI_MERGE_USER_FALLBACK" */
+    SetLastError(0xdeadbeef);
+    size = 0;
+    ok = pGetThread(MUI_LANGUAGE_NAME | MUI_MERGE_SYSTEM_FALLBACK, &count, NULL, &size);
+    check(!ok && GetLastError() == ERROR_INVALID_PARAMETER, "MUI_MERGE_SYSTEM_FALLBACK alone is refused");
+
+    /* [S] with a filtering flag "the function succeeds, but does not reset the thread preferred languages" */
+    ok = pSetThread(MUI_CONSOLE_FILTER, NULL, NULL);
+    s = get(pGetThread, MUI_LANGUAGE_NAME | MUI_THREAD_LANGUAGES, &count);
+    check(ok && !strcmp(s, "fr-FR"), "setting the console filter keeps the thread's list");
+
+    /* [T] a NULL list succeeds and leaves the thread's count alone; the list is empty then */
+    count = 0xdead;
     ok = pSetThread(0, NULL, &count);
-    check(ok && count == 0, "a NULL list clears the thread's");
+    check(ok && count == 0xdead, "a NULL list clears the thread's (the count is not written)");
+    s = get(pGetThread, MUI_LANGUAGE_NAME | MUI_THREAD_LANGUAGES, &count);
+    check(!s[0] && count == 0, "... which is empty then");
+    /* [P] an empty process list: "the function succeeds and sets 0 in the pulNumLanguages parameter" */
+    count = 0xdead;
     ok = pSetProcess(MUI_LANGUAGE_NAME, NULL, &count);
-    check(ok && count == 0, "... and the process's");
+    check(ok && count == 0, "... and the process's (count 0)");
     s = get(pGetThread, MUI_LANGUAGE_NAME, &count);
     check(!strcmp(s, "en-US"), "then the user's list again");
     check(!strcmp(string1(), "Hello"), "and the user's strings");
 
-    SetLastError(0xdeadbeef);
-    ok = pSetProcess(MUI_LANGUAGE_NAME, L"en-US\0de-DE\0fr-FR\0it-IT\0es-ES\0ja-JP\0", &count);
-    check(!ok && GetLastError() == ERROR_INVALID_PARAMETER, "six languages are too many");
-    SetLastError(0xdeadbeef);
+    /* [P] "If there are more than five languages in the buffer, the function only sets the first five valid languages"
+     * ([T] shows the same for a thread) */
+    ok = pSetProcess(MUI_LANGUAGE_NAME, L"en-US\0xx-NOPE\0de-DE\0fr-FR\0it-IT\0es-ES\0ja-JP\0", &count);
+    check(ok && count == 5, "of six languages the first five valid ones are set");
+    s = get(pGetProcess, MUI_LANGUAGE_NAME, &count);
+    check(!strcmp(s, "en-US,de-DE,fr-FR,it-IT,es-ES") && count == 5, "... and read back");
+    /* [P] "if the languages specified for the process are not valid, the function succeeds and sets 0 in the
+     * pulNumLanguages parameter" */
+    count = 0xdead;
     ok = pSetProcess(MUI_LANGUAGE_NAME, L"xx-NOPE\0", &count);
-    check(!ok && GetLastError() == ERROR_INVALID_PARAMETER, "an unknown language is refused");
+    check(ok && count == 0, "an unknown language for the process: success, none set");
+    /* [T] for a thread the same list fails with ERROR_GEN_FAILURE and leaves the count alone */
     SetLastError(0xdeadbeef);
+    count = 0xdead;
+    ok = pSetThread(MUI_LANGUAGE_NAME, L"xx-NOPE\0", &count);
+    check(!ok && GetLastError() == ERROR_GEN_FAILURE && count == 0xdead, "... for a thread: ERROR_GEN_FAILURE");
+    /* [P] the format flags: "the default is MUI_LANGUAGE_NAME" and they "are mutually exclusive" */
     ok = pSetProcess(0, L"de-DE\0", &count);
-    check(!ok && GetLastError() == ERROR_INVALID_PARAMETER, "the format must be given");
+    s = get(pGetProcess, 0, &size);
+    check(ok && count == 1 && !strcmp(s, "de-DE"), "without a format flag the list is names");
+    SetLastError(0xdeadbeef);
+    ok = pSetProcess(MUI_LANGUAGE_NAME | MUI_LANGUAGE_ID, L"de-DE\0", &count);
+    check(!ok && GetLastError() == ERROR_INVALID_PARAMETER, "both format flags are refused");
+    pSetProcess(0, NULL, NULL);
 
-    /* the MUI override in the registry */
+    /* the MUI override in the registry. [M] the user UI language, "the first language in the user preferred UI
+     * languages list": "the user will have to log off and then log back on to see the effect" -- a running program
+     * keeps its list; one started later has the new one */
     RegCreateKeyA(HKEY_CURRENT_USER, "Control Panel\\Desktop", &key);
     RegSetValueExW(key, L"PreferredUILanguages", 0, REG_MULTI_SZ, (const BYTE *)L"ja-JP\0", 14);
     s = get(pGetUser, MUI_LANGUAGE_NAME, &count);
-    check(!strcmp(s, "ja-JP"), "the PreferredUILanguages override is the user's list");
-    check(!strcmp(string1(), "Hello") || !strcmp(string1(), "Konnichiwa"), "(strings: the UI language or the override)");
+    check(!strcmp(s, "en-US"), "a running program keeps the user's list when the override changes");
+    check(!strcmp(string1(), "Hello"), "... and its strings");
+    GetModuleFileNameA(NULL, cmd + 1, MAX_PATH);
+    cmd[0] = '"';
+    strcat(cmd, "\" user ja-JP child");
+    code = 1;
+    if (CreateProcessA(NULL, cmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi))
+    {
+        WaitForSingleObject(pi.hProcess, 30000);
+        GetExitCodeProcess(pi.hProcess, &code);
+    }
+    check(!code, "the PreferredUILanguages override is the user's list (in a new program)");
     RegDeleteValueW(key, L"PreferredUILanguages");
     RegCloseKey(key);
 

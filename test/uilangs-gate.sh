@@ -10,8 +10,10 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/uilangs-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants: SG_MUTANT_THREAD_LANGS_IGNORED (ntdll/locale.c),
-# SG_MUTANT_RESOURCE_LANGS_IGNORED (ntdll/resource.c).
+# On Wine 12 the lists are upstream's; the rows name what each expectation comes
+# from (Windows-run tests, Microsoft's documentation) and 1644 is the rest.
+# Mutants (ntdll/locale.c): SG_MUTANT_PROCESS_LANGS_AS_THREAD,
+# SG_MUTANT_MERGE_USER_NEUTRAL, SG_MUTANT_FILTER_CLEARS_LANGS.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
