@@ -10,6 +10,8 @@
 #   1. blocked: program, DLL, batch file, script, package, AMSI text (64- and
 #      32-bit); the program file is removed; the descriptor is read-only and
 #      the caller's own, the path only named
+#      started by the shell (ShellExecuteEx, the Run box): the same error, and the message box says
+#      it contains a virus -- it was "Invalid handle" (mutant SG_MUTANT_SHELLEXEC_ERROR_LOST, shell32)
 #   2. the service gone: everything runs
 #   3. the service stuck: everything runs, within the time limit
 #   WINE=/opt/wine-sg/bin/wine test/defender-exec-gate.sh
@@ -45,13 +47,14 @@ printf 'int main(void) { return 42; }\n' > "$T/clean.c"
 printf '#include <windows.h>\nBOOL WINAPI DllMain(HINSTANCE h, DWORD r, void *p) { return TRUE; }\n__declspec(dllexport) int sg_probe(void) { return 1; }\n' > "$T/cleandll.c"
 for a in 64 32; do
     cc=$M64; [ $a = 32 ] && cc=$M32
-    TMPDIR=/var/tmp $cc -O2 -municode -o "$T/probe$a.exe" "$HERE/defender-exec-probe.c" 2>"$T/cc.log" \
+    TMPDIR=/var/tmp $cc -O2 -municode -o "$T/probe$a.exe" "$HERE/defender-exec-probe.c" -lshell32 2>"$T/cc.log" \
         && TMPDIR=/var/tmp $cc -O2 -o "$T/clean$a.exe" "$T/clean.c" && TMPDIR=/var/tmp $cc -O2 -shared -o "$T/clean$a.dll" "$T/cleandll.c" \
         || { echo "FAIL  the probe did not build: $(head -5 "$T/cc.log")"; exit 1; }
 done
 fixtures() {   # DIR BITS: the clean and infected files (infected: the clean one with the test string in it)
     mkdir -p "$1"
     cp "$T/clean$2.exe" "$1/clean.exe"; { cat "$T/clean$2.exe"; printf '%s' "$EICAR"; } > "$1/infected.exe"
+    cp "$1/infected.exe" "$1/infected2.exe"; cp "$1/infected.exe" "$1/infected3.exe"
     cp "$T/clean$2.dll" "$1/clean.dll"; { cat "$T/clean$2.dll"; printf '%s' "$EICAR"; } > "$1/infected.dll"
     printf '@exit /b 7\r\n' > "$1/clean.bat"; printf '@rem %s\r\n@exit /b 7\r\n' "$EICAR" > "$1/infected.bat"
     printf 'WScript.Quit 5\r\n' > "$1/clean.vbs"; printf "' %s\r\nWScript.Quit 5\r\n" "$EICAR" > "$1/infected.vbs"

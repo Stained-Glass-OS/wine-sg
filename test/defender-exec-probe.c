@@ -5,6 +5,7 @@
  *   defender-exec-probe.exe DIR [allowed]   DIR holds the gate's files;
  *   "allowed": the service is down or too slow -- everything must run */
 #include <windows.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -49,6 +50,32 @@ typedef HRESULT (WINAPI *scanbuf_t)(void *, void *, ULONG, const WCHAR *, void *
 typedef HRESULT (WINAPI *scanstr_t)(void *, const WCHAR *, const WCHAR *, void *, int *);
 typedef UINT (WINAPI *openpkg_t)(const WCHAR *, ULONG *);
 
+/* the message box this process shows: its text into box_text, then OK */
+static WCHAR box_text[512];
+static BOOL CALLBACK box_static(HWND h, LPARAM lp)
+{
+    WCHAR cls[32], t[512];
+    if (GetClassNameW(h, cls, 32) && !lstrcmpiW(cls, L"Static") && GetWindowTextW(h, t, 512) && lstrlenW(t) > lstrlenW(box_text)) lstrcpyW(box_text, t);
+    return TRUE;
+}
+static DWORD WINAPI read_box(void *arg)
+{
+    int i;
+    for (i = 0; i < 100; i++) {
+        HWND h = NULL;
+        DWORD pid;
+        while ((h = FindWindowExW(NULL, h, L"#32770", NULL))) {
+            GetWindowThreadProcessId(h, &pid);
+            if (pid != GetCurrentProcessId()) continue;
+            EnumChildWindows(h, box_static, 0);
+            PostMessageW(h, WM_COMMAND, IDOK, 0);
+            return 0;
+        }
+        Sleep(100);
+    }
+    return 1;
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     BOOL allowed = argc > 2 && !wcscmp(argv[2], L"allowed");
@@ -86,6 +113,31 @@ int wmain(int argc, WCHAR **argv)
         FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, ERROR_VIRUS_INFECTED, 0, msg, ARRAYSIZE(msg), NULL);
         CHECK(wcsstr(msg, L"contains a virus") != NULL, "...and the error says why (%ls)", msg);
         CHECK(GetFileAttributesW(at(L"infected.exe")) == INVALID_FILE_ATTRIBUTES, "...and the file is gone (quarantined)");
+    }
+
+    /* a program started by the shell (Run, Explorer): the same error, and its message box says so */
+    {
+        SHELLEXECUTEINFOW sei = { sizeof(sei), SEE_MASK_FLAG_NO_UI | SEE_MASK_NOCLOSEPROCESS };
+        HANDLE t;
+        BOOL ok;
+        sei.lpFile = at(L"infected2.exe"); sei.nShow = SW_SHOWNORMAL;
+        SetLastError(0);
+        ok = ShellExecuteExW(&sei);
+        err = GetLastError();
+        if (allowed) CHECK(ok, "without SG Defender the shell starts the program (error %lu)", err);
+        else {
+            CHECK(!ok && err == ERROR_VIRUS_INFECTED, "ShellExecuteEx of an infected program: ERROR_VIRUS_INFECTED (%d, error %lu)", ok, err);
+            t = CreateThread(NULL, 0, read_box, NULL, 0, NULL);
+            sei.fMask = 0; sei.hProcess = NULL; sei.lpFile = at(L"infected3.exe");
+            ok = ShellExecuteExW(&sei);
+            WaitForSingleObject(t, 15000);
+            CHECK(!ok && wcsstr(box_text, L"contains a virus"), "the shell's message box says why (%ls)", box_text);
+        }
+        SetLastError(0);
+        sei.fMask = SEE_MASK_FLAG_NO_UI; sei.lpFile = at(L"nosuch.exe");
+        ok = ShellExecuteExW(&sei);
+        err = GetLastError();
+        CHECK(!ok && err == ERROR_FILE_NOT_FOUND, "a program that is not there: ERROR_FILE_NOT_FOUND as before (%d, error %lu)", ok, err);
     }
 
     /* a DLL */

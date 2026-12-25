@@ -63,8 +63,7 @@ print("left %s right %s" % (px(20, 50)[::-1 if h[7] == 0 else 1].hex(), px(180, 
 winpath=$(printf '%s' "$T" | sed 's|/|\\|g')
 run_case() { # MODE LABEL
 MODE=$1
-rm -f "$T/next" "$T/done" "$T/still"
-: >"$T/out"   # else the last case's GLASS line answers for this one's, on a busy machine
+rm -f "$T/next" "$T/done" "$T/still"; : >"$T/out"   # (the case before is not taken for this one on a busy machine)
 timeout -s KILL 180 "$WINE" "$T/glass-probe.exe" "Z:$winpath" $1 >"$T/out" 2>/dev/null </dev/null & PP=$!
 i=0; while ! grep -q '^GLASS' "$T/out" && [ $i -lt 240 ]; do sleep 0.5; i=$((i + 1)); done
 tr -d '\r' <"$T/out" | sed 's/^/      /'
@@ -122,8 +121,7 @@ a = 0 if h[7] == 0 else 3
 print(sum(1 for y in range(y0, y1) for x in range(x0, x1) if d[off + y * bpl + x * 4 + 3 - a] != 255))' "$2" "$3" "$4" "$5"
 }
 run_framed() {
-rm -f "$T/next" "$T/done" "$T/still"
-: >"$T/out"   # else the last case's GLASS line answers for this one's, on a busy machine
+rm -f "$T/next" "$T/done" "$T/still"; : >"$T/out"   # (the case before is not taken for this one on a busy machine)
 # on a Wine desktop (the session's way), where the frame is Wine's own
 "$WINESERVER" -k 2>/dev/null; "$WINESERVER" -w
 "$WINE" reg add 'HKCU\Software\Wine\Explorer' /v Desktop /d shell /f >/dev/null 2>&1
