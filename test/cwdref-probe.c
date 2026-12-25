@@ -8,7 +8,7 @@
 #ifdef _WIN64
 struct cwd { LONG ref; HANDLE handle; ULONG dismount; UNICODE_STRING path; LONG chars; WCHAR __attribute__((aligned(8))) buffer[1]; };
 #endif
-struct params { ULONG alloc, size, flags, debug; HANDLE console; ULONG cflags; HANDLE in, out, err; UNICODE_STRING cwd; HANDLE cwd_handle; };
+struct params { ULONG alloc, size, flags, debug; HANDLE console; ULONG cflags; HANDLE in, out, err; UNICODE_STRING cwd; HANDLE cwd_handle; UNICODE_STRING dll, image, cmdline; };
 static int fails;
 static void ok( int c, const char *t ) { printf( "%s  %s\n", c ? "PASS" : "FAIL", t ); fflush( stdout ); fails += !c; }
 #ifdef _WIN64
@@ -100,6 +100,11 @@ int main( int argc, char **argv )
         if (argv[1][1] == 'l') return 0;
         if (!GetCurrentDirectoryW( 1200, b )) return 96;
         return !wcsicmp( b, win ) || !wcsicmp( b, sys ) || wcslen( b ) > MAX_PATH ? 0 : 95;
+    }
+    if (argc > 1 && !strcmp( argv[1], "first" ))   /* started from Linux: what the process parameters hold */
+    {
+        WCHAR b[4200]; GetCurrentDirectoryW( 4200, b );
+        printf( "dir=%ls\nparam=%.*ls\nimage=%ls\ncmdline=%ls\n", b, pp->cwd.Length / 2, pp->cwd.Buffer, pp->image.Buffer, pp->cmdline.Buffer ); return 0;
     }
     if (argc > 1) { GetCurrentDirectoryW( 600, buf ); printf( "child %ls\n", buf ); return 0; }
     GetTempPathW( MAX_PATH, tmp ); tmp[wcslen( tmp ) - 1] = 0;
