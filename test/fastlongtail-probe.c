@@ -103,7 +103,12 @@ int main(void)
             EXPECT(mk == NULL);
             IOleObject_Release(ole);
         }
+#ifdef _WIN64
+        /* the Script Control is 32-bit only, as on Windows x64 (Wine 12 builds msscript.ocx for i386 only) */
+        else EXPECT(hr == REGDB_E_CLASSNOTREG);
+#else
         else EXPECT(!"ScriptControl");
+#endif
     }
 
     /* wmp: no help mode, a name that is accepted */

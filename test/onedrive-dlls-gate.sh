@@ -44,8 +44,9 @@ if [ "$1" = "00000000" ] && [ -n "$2" ] && [ "$2" = "$3" ] && [ "$2" != "0" ]; t
 else
     fail "CfGetPlatformInfo: $(v platform) (expected hr 0 and build == OS build, non-zero)"
 fi
-[ "$(v xmlclose)" = "00000000" ] && pass "CryptXmlClose of no document succeeds" \
-    || fail "xmlclose: $(v xmlclose) (expected 00000000)"
+# E_INVALIDARG, as Wine's Windows-run cryptxml test (Wine 12)
+[ "$(v xmlclose)" = "80070057" ] && pass "CryptXmlClose of no document: E_INVALIDARG" \
+    || fail "xmlclose: $(v xmlclose) (expected 80070057)"
 # no registration given: a clean failure, never a false success (E_NOTIMPL before cldapi validated its
 # arguments; E_INVALIDARG with the cldapi work of this integration)
 case "$(v register)" in 80004001|80070057) pass "CfRegisterSyncRoot without a registration fails cleanly, not a false success" ;;

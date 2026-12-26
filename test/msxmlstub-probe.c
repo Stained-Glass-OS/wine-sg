@@ -406,18 +406,22 @@ static void test_nodes(void)
     check(type == NODE_DOCUMENT, "doctype parent is the document");
     checkhr(IXMLDOMDocumentType_get_parentNode(dt, NULL), E_INVALIDARG, "doctype parentNode(NULL)");
 
-    n = (void *)0xdeadbeef;
-    checkhr(IXMLDOMDocumentType_get_firstChild(dt, &n), S_FALSE, "doctype firstChild");
-    check(n == NULL, "doctype firstChild is NULL");
-    n = (void *)0xdeadbeef;
-    checkhr(IXMLDOMDocumentType_get_lastChild(dt, &n), S_FALSE, "doctype lastChild");
-    check(n == NULL, "doctype lastChild is NULL");
+    /* the declarations are the document type's children, as in Windows' MSXML
+       (Wine's conformance tests: test_doctype): here the entity e */
+    n = NULL; type = 0;
+    checkhr(IXMLDOMDocumentType_get_firstChild(dt, &n), S_OK, "doctype firstChild");
+    if (n) { IXMLDOMNode_get_nodeType(n, &type); IXMLDOMNode_Release(n); }
+    check(type == NODE_ENTITY, "doctype firstChild is the entity declaration");
+    n = NULL; type = 0;
+    checkhr(IXMLDOMDocumentType_get_lastChild(dt, &n), S_OK, "doctype lastChild");
+    if (n) { IXMLDOMNode_get_nodeType(n, &type); IXMLDOMNode_Release(n); }
+    check(type == NODE_ENTITY, "doctype lastChild is the entity declaration");
     map = (void *)0xdeadbeef;
     checkhr(IXMLDOMDocumentType_get_attributes(dt, &map), S_FALSE, "doctype attributes");
     check(map == NULL, "doctype attributes is NULL");
-    b = VARIANT_TRUE;
-    checkhr(IXMLDOMDocumentType_hasChildNodes(dt, &b), S_FALSE, "doctype hasChildNodes");
-    check(b == VARIANT_FALSE, "doctype hasChildNodes is false");
+    b = VARIANT_FALSE;
+    checkhr(IXMLDOMDocumentType_hasChildNodes(dt, &b), S_OK, "doctype hasChildNodes");
+    check(b == VARIANT_TRUE, "doctype hasChildNodes is true (its declaration)");
 
     n = NULL;
     hr = IXMLDOMDocumentType_get_nextSibling(dt, &n);

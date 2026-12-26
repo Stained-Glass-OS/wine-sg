@@ -8,9 +8,9 @@
 # GTK or SDL read them and found no X11: Geany said "cannot open display" and ended when started from
 # Start or the desktop. With them set:
 #   a Windows program does not see GDK_, GTK_, GSK_, SDL_, JAVA_TOOL_OPTIONS (a Windows Java keeps its
-#   Access Bridge; nor QT_, upstream), nor XDG_DATA_DIRS / XDG_CONFIG_DIRS; MOZ_ENABLE_WAYLAND and
-#   XDG_DATA_HOME (Wine's shell32 reads it),
-#   not a toolkit's, stays
+#   Access Bridge; nor QT_, upstream), nor XDG_DATA_DIRS / XDG_CONFIG_DIRS, nor XDG_DATA_HOME (Wine 12
+#   hides every XDG_ variable, as Windows has none -- upstream 2dcd49a7c9; Wine's shell32 reads the
+#   host's under its own name); MOZ_ENABLE_WAYLAND, not a toolkit's, stays
 #   a Unix program a Windows child process starts (as Start's gio launch) still gets them, and one a
 #   Windows program starts with CreateProcess
 #   a value the Windows side sets itself reaches its Windows children
@@ -51,7 +51,7 @@ out=$(timeout 120 "$WINE" "$T/probe.exe" check 2>/dev/null)
 { [ "$(v "$out" XDG_DATA_DIRS)" = - ] && [ "$(v "$out" XDG_CONFIG_DIRS)" = - ]; } \
     && pass "...nor XDG_DATA_DIRS, XDG_CONFIG_DIRS (a Windows GLib took them as its own search paths)" \
     || fail "seen by a Windows program: XDG_DATA_DIRS=$(v "$out" XDG_DATA_DIRS) XDG_CONFIG_DIRS=$(v "$out" XDG_CONFIG_DIRS)"
-[ "$(v "$out" XDG_DATA_HOME)" = "$HOME/.local/share" ] && pass "...XDG_DATA_HOME, which Wine's shell32 reads, it does" \
+[ "$(v "$out" XDG_DATA_HOME)" = - ] && pass "...nor XDG_DATA_HOME (Windows has no XDG_ variables; upstream 12 hides them all)" \
     || fail "XDG_DATA_HOME: $(v "$out" XDG_DATA_HOME)"
 { [ "$(v "$out" LANG)" = - ] && [ "$(v "$out" LC_ALL)" = - ]; } \
     && pass "...nor the Unix locale, LANG and LC_ALL (Strawberry Perl warned 'Setting locale failed')" \

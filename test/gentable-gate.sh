@@ -12,7 +12,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/gentable-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (ntdll/rtl.c): SG_MUTANT_NO_INSERT_ORDER, SG_MUTANT_BAD_DELETE.
+# Mutant (ntdll/rtl.c): SG_MUTANT_GENTABLE_ALLOC_UNCHECKED (the rest is upstream's on Wine 12).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

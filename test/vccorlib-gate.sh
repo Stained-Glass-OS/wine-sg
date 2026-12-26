@@ -1,15 +1,19 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
-# Wine's vccorlib140.dll, the C++/CX runtime (patches/sg/7009). Programs written in C++/CX import
-# it; HexChat's toast plugin (hcnotifications-winrt.dll) did not load ("Library vccorlib140.DLL not
-# found"). The probe (test/vccorlib-probe.c, 64- and 32-bit: each arch's decorated names, 32-bit
-# members __thiscall and free functions in both __cdecl and __stdcall decorations) checks module start-up, activation by class name, and that each raiser throws a C++ exception
-# a "catch (Platform::Exception^ e)" block takes: the catchable types are the handle types of the
-# class and its bases (by decorated name), the catch's copy holds a reference, e->HResult and
-# e->Message answer, and the thrown handle is released after the catch. A vectored handler does
-# what the C++ runtime's catch does.
+# Wine's vccorlib140.dll, the C++/CX runtime. Programs written in C++/CX import it; HexChat's toast
+# plugin (hcnotifications-winrt.dll) did not load ("Library vccorlib140.DLL not found"). The probe
+# (test/vccorlib-probe.c, 64- and 32-bit) uses only the names the real DLL exports (Wine 12's
+# vccorlib140.spec mirrors its export list: i386 free functions stdcall (YG) where Windows has them so,
+# Exception::Message a cdecl member, no HResult getter -- vccorlib.h reads it from the object, at the
+# place Wine's Windows-run vccorlib140 test reads it) and the handle type names of each arch
+# (".PE$AAV" 64-bit, ".P$AAV" 32-bit). It checks module start-up, activation by class name, and that each
+# raiser throws a C++ exception a "catch (Platform::Exception^ e)" block takes: the catchable types are
+# the handle types of the class and its bases, the catch's copy holds a reference, e->HResult and
+# e->Message answer, and the thrown handle is released after the catch. A vectored handler does what
+# the C++ runtime's catch does. Then Platform::Details::Heap (Allocate, AlignedAllocate with a control
+# block, Free), the control block's weak references, GetIidsFn and Delegate's constructor.
 #   WINE=/opt/wine-sg/bin/wine test/vccorlib-gate.sh
-# Mutant: SG_MUTANT_VCCORLIB_NO_BASE_CLASS (dlls/vccorlib140/vccorlib.c).
+# Mutant: SG_MUTANT_VCCORLIB_ALIGNED_STUB (dlls/vccorlib140/vccorlib.c: AlignedAllocate as upstream's stub).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -53,15 +57,15 @@ for k in oom cast wrongthread com_mapped com_other; do
     check ${k}_catch_object 1 "$k: catch (Platform::Object^) takes it"
     check ${k}_ref_in_catch 2 "$k: the catch's copy holds its own reference"
     check ${k}_hr 1 "$k: e->HResult is the error"
-    check ${k}_message 1 "$k: e->Message has text"
+    check ${k}_message 1 "$k: e->Message is the system's text for the error (none if it has none)"
     check ${k}_released 1 "$k: the thrown handle is released after the catch"
 done
-check heap_exports 1 "Platform::Details::Heap, ControlBlock::ReleaseTarget, Delegate, GetIidsFn and __abi_translateCurrentException are exported (7850)"
+check heap_exports 1 "Platform::Details::Heap, ControlBlock::ReleaseTarget, Delegate, GetIidsFn and __abi_translateCurrentException are exported"
 check heap_plain 1 "Heap::Allocate(size) and Heap::Free"
 check heap_rc_block 1 "Heap::Allocate(rcOffset, size): a control block in front of the object, pointed at from rcOffset, one strong and one weak reference"
 check heap_weak_qi 1 "the control block answers IWeakReference (a weak reference more)"
 check heap_resolve_alive 1 "Resolve while the object lives: the object, with a strong reference"
-check heap_resolve_dead 1 "after the last strong reference and ReleaseTarget: Resolve gives nothing"
+check heap_resolve_dead 1 "after the last strong reference and ReleaseTarget: Resolve gives nothing (S_OK, out left NULL)"
 check heap_destroyed 1 "the object was destroyed once"
 check heap_weak_last 0 "the last weak reference frees the block"
 check heap_aligned 1 "Heap::AlignedAllocate(rcOffset, size, 64): an aligned object with its control block"

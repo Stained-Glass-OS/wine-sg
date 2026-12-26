@@ -4,9 +4,11 @@
 #   for /d %%d in ("C:\Program Files\Eclipse Adoptium\jdk-21*") do set "JAVA_HOME=%%~fd"
 # found nothing (cmd searched for the name with its quotes), so scripts that look for a tool in
 # a folder with spaces (JAVA_HOME, MSBuild, SDK finders) failed. The element is searched without
-# its quotes and each match is quoted again. 64-bit and 32-bit (syswow64) cmd.
+# its quotes. 64-bit and 32-bit (syswow64) cmd.
+# Wine 12: upstream fixed this itself (7005 dropped). A match comes back UNQUOTED, as on Windows
+# (upstream programs/cmd/tests/test_builtins.cmd "basic wildcards": for %%i in ("ba*" ...) prints
+# bazbaz, checked on Windows); 10.0's 7005 re-quoted it, which this gate wrongly required.
 #   WINE=/opt/wine-sg/bin/wine test/forquoted-gate.sh
-# Mutant: SG_MUTANT_FOR_QUOTED_WILDCARD (programs/cmd/wcmdmain.c).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -37,7 +39,7 @@ for b in 64 32; do
     printf '%s\n' "$out" | sed "s/^/      $b-bit: /"
     has() { printf '%s\n' "$out" | grep -qxF "$1"; }
     has 'DIR=C:\gate dir\jdk-21.0.9' && pass "$b-bit: a quoted folder pattern finds the folder (%%~fd)" || fail "$b-bit: a quoted folder pattern finds the folder"
-    has 'RAW="C:\gate dir\jdk-21.0.9"' && pass "$b-bit: the match is quoted, as the element was" || fail "$b-bit: the match is quoted"
+    has 'RAW=C:\gate dir\jdk-21.0.9' && pass "$b-bit: the match comes back unquoted, as on Windows" || fail "$b-bit: the match comes back unquoted"
     if has 'FILE=a one.txt' && has 'FILE=b.txt'; then pass "$b-bit: a quoted file pattern finds both files"; else fail "$b-bit: a quoted file pattern finds both files"; fi
     printf '%s\n' "$out" | grep -q '^NONE=' && fail "$b-bit: a quoted pattern that matches nothing runs nothing" || pass "$b-bit: a quoted pattern that matches nothing runs nothing"
     has 'PLAIN=C:\gate dir' && pass "$b-bit: an unquoted pattern is unchanged" || fail "$b-bit: an unquoted pattern is unchanged"

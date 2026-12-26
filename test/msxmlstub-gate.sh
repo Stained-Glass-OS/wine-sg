@@ -8,7 +8,8 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/msxmlstub-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (dlls/msxml3): SG_MUTANT_TEMPLATE_STYLESHEET (stylesheet.c),
+# Mutants (dlls/msxml3): SG_MUTANT_TEMPLATE_STYLESHEET (stylesheet.c; Wine 10 only:
+# Wine 12 has the template's stylesheet upstream),
 # START_MODE (node.c), READYSTATE and RESET_KEEP (stylesheet.c),
 # SPECIFIED_NULL and PARSED_NULL (the node implementations).
 set -u

@@ -17,11 +17,13 @@ static void (CDECL *p_set_threads)( int n );
 #define ROWS 2844
 static LONG done[ROWS];
 
+static unsigned int loop_flags = 0x62;
+
 static void CDECL loop( void )
 {
     unsigned int begin, end;
 
-    p_dyn_init( 0x62, 0, ROWS - 1, 1, 1 );
+    p_dyn_init( loop_flags, 0, ROWS - 1, 1, 1 );
     while (p_dyn_next( &begin, &end ))
         InterlockedIncrement( &done[begin] );      /* one row: the chunk is one iteration */
 }
@@ -50,6 +52,15 @@ int main( void )
         }
         printf( "threads=%d missing=%d twice=%d\n", threads, missing, twice );
         printf( "rows_%d=%d\n", threads, !missing && !twice );
+    }
+    /* other modifier bits keep the kind too (10.0 took them so; no program known) */
+    p_set_threads( 4 );
+    for (loop_flags = 0x42; loop_flags <= 0x72; loop_flags += 0x10)
+    {
+        memset( done, 0, sizeof(done) );
+        p_fork( TRUE, 0, loop );
+        for (i = missing = 0; i < ROWS; i++) if (done[i] != 1) missing++;
+        printf( "flags_%x=%d\n", loop_flags, !missing );
     }
     printf( "done=1\n" );
     return 0;

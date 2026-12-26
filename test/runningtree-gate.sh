@@ -13,6 +13,7 @@
 #   WINE=.../bin/wine test/runningtree-gate.sh   (needs passwordless sudo for root-owned files)
 #     configure asks for a restart (/run/reboot-required, .pkgs) only when it keeps the running tree
 # Mutant (loader/main.c): SG_MUTANT_NO_LOADER_REDIRECT -> nothing followed.
+# Mutant (loader/main.c): SG_MUTANT_REDIRECT_ANY_LOADER -> a build tree follows the installed tree's redirect.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -35,7 +36,10 @@ printf '#!/bin/sh\necho "KEPT0=$0"\necho "KEPTARGS=$*"\n' > "$T/fake"
 sudo -n install -o root -m 755 "$T/fake" "$T/kept/bin/wine"
 install -m 755 "$T/fake" "$T/userkept/bin/wine"
 sudo -n sh -c "printf '%s\n' '$T/kept' > '$T/redirect'; chmod 644 '$T/redirect'"
-out=$(SG_WINE_REDIRECT_FILE="$T/redirect" "$WINE" one "two words" 2>&1)
+# the loader under test stands in for the installed tree's (SG_WINE_REDIRECT_TREE = its bin directory)
+WD=$(cd "$(dirname "$WINE")" && pwd -P)
+if [ -d "$WD/loader" ]; then WTREE=$WD; else WTREE=$(dirname "$WD"); fi   # a build tree's top, or the installed prefix
+out=$(SG_WINE_REDIRECT_TREE="$WTREE" SG_WINE_REDIRECT_FILE="$T/redirect" "$WINE" one "two words" 2>&1)
 printf '%s\n' "$out" | grep -qx "KEPTARGS=one two words" && printf '%s\n' "$out" | grep -qx "KEPT0=$T/kept/bin/wine" \
     && pass "a root's redirect starts the kept tree's loader, with the arguments" || fail "redirect not followed: $out"
 cp "$T/redirect" "$T/userredirect"
@@ -50,6 +54,14 @@ sudo -n sh -c "printf '%s\n' '$T/userkept' > '$T/uredirect'; chmod 644 '$T/uredi
 out=$(SG_WINE_REDIRECT_FILE="$T/uredirect" "$WINE" --version 2>&1)
 case "$out" in wine-*) pass "a redirect to a user's loader is not followed" ;; *) fail "user's loader: $out" ;; esac
 # the kept tree's own (real) loader, named by the redirect: no loop
+# only the installed tree's loader follows it: a Wine built or unpacked elsewhere starts itself (a
+# build tree's programs ran the installed 10.0 tree's loader while an update waited for its restart)
+out=$(SG_WINE_REDIRECT_TREE=/nonexistent SG_WINE_REDIRECT_FILE="$T/redirect" "$WINE" --version 2>&1)
+case "$out" in wine-*) pass "a loader outside the installed tree is not redirected" ;; *) fail "loader outside the tree followed: $out" ;; esac
+if [ "$WTREE" != /opt/wine-sg ]; then
+    out=$(SG_WINE_REDIRECT_FILE="$T/redirect" "$WINE" --version 2>&1)
+    case "$out" in wine-*) pass "this build ($WTREE) is not the installed tree: it starts itself" ;; *) fail "build tree followed the redirect: $out" ;; esac
+fi
 sudo -n install -d -o root -m 755 "$T/real/bin"
 sudo -n install -o root -m 755 "$WINE" "$T/real/bin/wine"
 sudo -n sh -c "printf '%s\n' '$T/real' > '$T/rredirect'; chmod 644 '$T/rredirect'"

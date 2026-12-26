@@ -78,7 +78,9 @@ G=$!
 for i in $(seq 120); do grep -q '^After=' "$T/b-grow.out" 2>/dev/null && break; sleep 1; done
 tr -d '\r' < "$T/b-grow.out" | sed 's/^/      first account: /'
 out=$(cd "$P/drive_c" && setpriv --reuid=1001 --regid=1001 --groups=1050 env HOME="$T/h1" XDG_RUNTIME_DIR="$T/x1" \
-      timeout -s KILL 120 "$WINE" probe.exe child Second 2>/dev/null | tr -d '\r')
+      timeout -s KILL 120 "$WINE" probe.exe child Second 2>"$T/b-second.err" | tr -d '\r')
+# no output at all: the program did not start (a build tree rebuilt meanwhile), not a wrong screen
+[ -n "$out" ] || { echo "      second account: no output; its stderr:"; tail -5 "$T/b-second.err"; }
 echo "      second account: $out"
 kill "$G" 2>/dev/null
 "$WINESERVER" -k 2>/dev/null

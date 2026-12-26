@@ -21,7 +21,9 @@ static void check(int ok, const char *what)
 static LONGLONG required(HDSKSPC list)
 {
     LONGLONG space = -12345;
-    if (!SetupQuerySpaceRequiredOnDriveA(list, "C:", &space, NULL, 0)) return -99999999;
+    /* nothing on the drive: FALSE and ERROR_INVALID_DRIVE, space untouched (Wine's setupapi tests, run on Windows) */
+    if (!SetupQuerySpaceRequiredOnDriveA(list, "C:", &space, NULL, 0))
+        return GetLastError() == ERROR_INVALID_DRIVE && space == -12345 ? 0 : -99999999;
     return space;
 }
 

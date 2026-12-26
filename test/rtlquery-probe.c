@@ -124,13 +124,14 @@ int main(void)
     st = pRtlQueryRegistryValues(RTL_REGISTRY_ABSOLUTE, path, q, &s, NULL);
     check(st == STATUS_OBJECT_NAME_NOT_FOUND && s.calls == 0, "REQUIRED without a default is STATUS_OBJECT_NAME_NOT_FOUND");
 
-    /* NtOpenKey with no access: Windows refuses it, but Wine's own DLLs
-     * (devenum's filter categories) open keys so, and every DirectShow
-     * graph needs them: it stays open (integrator, round 3) */
-    h = NULL;
+    /* NtOpenKey with no access: Windows refuses it (STATUS_ACCESS_DENIED, no
+     * handle: Wine's Windows-run ntdll reg test).  Wine 10.0 kept it open for
+     * devenum; upstream devenum no longer opens keys so (eaa945c692) and
+     * Wine 12 answers as Windows does */
+    h = (HANDLE)0xdeadbeef;
     st = pNtOpenKey(&h, 0, &oa);
-    check(st == STATUS_SUCCESS && h, "NtOpenKey with an empty access mask still opens (Wine's DLLs rely on it)");
-    if (h) pNtClose(h);
+    check(st == STATUS_ACCESS_DENIED_ && !h, "NtOpenKey with an empty access mask is STATUS_ACCESS_DENIED, no handle (Windows)");
+    if (st == STATUS_SUCCESS && h) pNtClose(h);
     h = NULL;
     st = pNtOpenKey(&h, KEY_READ, &oa);
     check(st == STATUS_SUCCESS && h, "...with KEY_READ it opens");

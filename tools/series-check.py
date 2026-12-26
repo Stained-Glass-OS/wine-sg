@@ -9,6 +9,9 @@
           headed "# == group: <group>", in which only that group's patches appear;
         * patch ids (the NNNN of NNNN-name.patch) are unique; INDEX.tsv has exactly one row per patch
           file, with that file's group and path.
+        * INDEX status: "applied" or "ported-12" (rebased onto a newer Wine by hand) = in the series;
+          "unused" = a file kept out of the series; "dropped" = upstream made it unnecessary: the file
+          is gone from patches/sg and the series, and patches/DROPPED.tsv has its row (id, evidence).
 
   tools/series-check.py [--against REF] [--keep DIR]
       Also unpacks the upstream tarball (wine-version) and applies the series with
@@ -25,6 +28,8 @@ import argparse, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ID = re.compile(r'^(\d{4})-[A-Za-z0-9._+-]+\.patch$')
 INDEX_COLS = ['id', 'group', 'file', 'purpose', 'touches', 'gates', 'status']
+IN_SERIES = {'applied', 'ported-12'}     # the patch is in the series
+STATUSES = IN_SERIES | {'unused', 'dropped'}
 
 
 def read_series(text):
@@ -57,6 +62,18 @@ def read_index(path):
                 raise SystemExit('%s:%d: %d columns, want %d' % (path, no, len(cols), len(INDEX_COLS)))
             rows.append((no, dict(zip(INDEX_COLS, cols))))
     return rows
+
+
+def read_dropped(path):
+    """ids listed in patches/DROPPED.tsv (absent file = none)."""
+    ids = set()
+    if os.path.exists(path):
+        with open(path, encoding='utf-8') as f:
+            for line in f:
+                c = line.rstrip('\n').split('\t')
+                if c[0] and c[0] != 'id' and not c[0].startswith('#'):
+                    ids.add(c[0])
+    return ids
 
 
 def check_index(root):
@@ -102,19 +119,34 @@ def check_index(root):
             errs.append('patch id %s used twice: %s and %s' % (i, ids[i], rel))
         ids[i] = rel
     rows = read_index(os.path.join(pdir, 'INDEX.tsv'))
+    dropped_ids = read_dropped(os.path.join(pdir, 'DROPPED.tsv'))
     indexed = {}
     for no, r in rows:
         rel = r['file']
         if rel in indexed:
             errs.append('INDEX.tsv:%d: %s has a second row' % (no, rel))
         indexed[rel] = r
+        if r['status'] not in STATUSES:
+            errs.append('INDEX.tsv:%d: %s: unknown status "%s" (%s)' % (no, rel, r['status'], ', '.join(sorted(STATUSES))))
+            continue
+        if r['status'] == 'dropped':
+            # upstream made it unnecessary: no file, not in the series, a DROPPED.tsv row says why
+            if rel in files:
+                errs.append('INDEX.tsv:%d: %s is "dropped" but the file is still in patches/' % (no, rel))
+            if rel in seen:
+                errs.append('INDEX.tsv:%d: %s is "dropped" but still in the series' % (no, rel))
+            if r['id'] not in dropped_ids:
+                errs.append('INDEX.tsv:%d: %s is "dropped" with no patches/DROPPED.tsv row' % (no, rel))
+            if not r['purpose']:
+                errs.append('INDEX.tsv:%d: %s has no purpose' % (no, rel))
+            continue
         if rel not in files:
             errs.append('INDEX.tsv:%d: %s does not exist' % (no, rel))
             continue
         if r['group'] != files[rel] or r['id'] != os.path.basename(rel)[:4]:
             errs.append('INDEX.tsv:%d: id/group do not match the file %s' % (no, rel))
         applied = rel in seen
-        if applied != (r['status'] == 'applied'):
+        if applied != (r['status'] in IN_SERIES):
             errs.append('INDEX.tsv:%d: %s status "%s" but it is %sin the series'
                         % (no, rel, r['status'], '' if applied else 'not '))
         if not r['purpose']:

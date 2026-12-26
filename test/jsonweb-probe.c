@@ -128,6 +128,17 @@ static int type_is(void *v, int want)
 
 static void rel(void *o) { if (o) BASE(o)->Release(o); }
 
+/* Wine 12's model (upstream's three classes): JsonValue.Parse gives a JsonValue; its GetArray /
+ * GetObject give the JsonArray / JsonObject, which carry IJsonArray / IJsonObject and the
+ * collection interfaces (and are IJsonValues themselves) */
+static void *box(void *v)
+{
+    void *c = NULL;
+    if (type_is(v, Array)) V(v)->GetArray(v, &c);
+    else if (type_is(v, Object)) V(v)->GetObject(v, &c);
+    return c;
+}
+
 struct pcase { const WCHAR *in; int type; const WCHAR *out; const char *name; };
 
 static void test_parse_table(void)
@@ -233,11 +244,12 @@ static void test_getters(void)
     check(p == NULL, "failed GetArray clears the result");
     check(S_OK == V(obj)->GetObject(obj, &p) && p, "GetObject");
     {
-        void *u1 = NULL, *u2 = NULL;
+        void *p2 = NULL, *u1 = NULL, *u2 = NULL;
+        V(obj)->GetObject(obj, &p2);
         BASE(p)->QueryInterface(p, &IID_Unk, &u1);
-        BASE(obj)->QueryInterface(obj, &IID_Unk, &u2);
-        check(u1 && u1 == u2, "GetObject returns the same object");
-        rel(u1); rel(u2);
+        if (p2) BASE(p2)->QueryInterface(p2, &IID_Unk, &u2);
+        check(u1 && u1 == u2, "GetObject returns the same object each time");
+        rel(u1); rel(u2); rel(p2);
     }
     rel(p);
     checkhr(V(arr)->GetObject(arr, &p), ERR_ILLEGAL, "GetObject of an array");
@@ -273,13 +285,14 @@ static void test_object(void)
 {
     HRESULT hr;
     void *val = parse(L"{\"s\":\"str\",\"n\":3,\"b\":false,\"o\":{\"k\":1},\"a\":[\"x\"],\"z\":null}", &hr);
+    void *valc = box(val);
     void *obj = NULL, *member = NULL, *other = NULL, *p = NULL;
     HSTRING name, out = NULL;
     double d = 0;
     unsigned char bo = 7;
 
-    checkhr(BASE(val)->QueryInterface(val, &IID_JsonObject, &obj), S_OK, "QI IJsonObject on an object");
-    checkhr(BASE(val)->QueryInterface(val, &IID_JsonArray, &p), E_NOINTERFACE, "QI IJsonArray on an object");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_JsonObject, &obj), S_OK, "QI IJsonObject on an object");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_JsonArray, &p), E_NOINTERFACE, "QI IJsonArray on an object");
     name = hs(L"s");
     check(S_OK == O(obj)->GetNamedString(obj, name, &out) && hs_is(out, L"str"), "GetNamedString");
     WindowsDeleteString(out); WindowsDeleteString(name);
@@ -328,20 +341,21 @@ static void test_object(void)
     rel(other);
     check(stringify_is(val, L"{\"a\":[\"x\"],\"b\":false,\"m\":true,\"n\":3,\"o\":{\"k\":1},\"s\":\"str\",\"z\":null}"),
           "object text after set, members sorted");
-    rel(obj); rel(val);
+    rel(obj); rel(valc); rel(val);
 }
 
 static void test_array(void)
 {
     HRESULT hr;
     void *val = parse(L"[\"s\",4,true,{\"k\":1},[2]]", &hr);
+    void *valc = box(val);
     void *arr = NULL, *p = NULL;
     HSTRING out = NULL;
     double d = 0;
     unsigned char bo = 7;
 
-    checkhr(BASE(val)->QueryInterface(val, &IID_JsonArray, &arr), S_OK, "QI IJsonArray on an array");
-    checkhr(BASE(val)->QueryInterface(val, &IID_JsonObject, &p), E_NOINTERFACE, "QI IJsonObject on an array");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_JsonArray, &arr), S_OK, "QI IJsonArray on an array");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_JsonObject, &p), E_NOINTERFACE, "QI IJsonObject on an array");
     check(S_OK == A(arr)->GetStringAt(arr, 0, &out) && hs_is(out, L"s"), "GetStringAt");
     WindowsDeleteString(out);
     check(S_OK == A(arr)->GetNumberAt(arr, 1, &d) && d == 4, "GetNumberAt");
@@ -354,7 +368,7 @@ static void test_array(void)
     checkhr(A(arr)->GetNumberAt(arr, 5, &d), ERR_BOUNDS, "GetNumberAt past the end");
     checkhr(A(arr)->GetObjectAt(arr, 0xffffffff, &p), ERR_BOUNDS, "GetObjectAt far past the end");
     check(p == NULL, "out of range leaves no result");
-    rel(arr); rel(val);
+    rel(arr); rel(valc); rel(val);
 }
 
 
@@ -365,14 +379,15 @@ static void test_vector(void)
 {
     HRESULT hr;
     void *val = parse(L"[1,2,3]", &hr), *vec = NULL, *it = NULL, *x = NULL, *a, *b;
+    void *valc = box(val);
     UINT32 size = 99, idx = 99, n = 0;
     unsigned char found = 7, has = 7;
     void *many[4];
     double d;
 
-    checkhr(BASE(val)->QueryInterface(val, &IID_Vector, &vec), S_OK, "QI IVector on an array");
-    checkhr(BASE(val)->QueryInterface(val, &IID_Iterable, &it), S_OK, "QI IIterable on an array");
-    checkhr(BASE(val)->QueryInterface(val, &IID_Map, &x), E_NOINTERFACE, "QI IMap on an array");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_Vector, &vec), S_OK, "QI IVector on an array");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_Iterable, &it), S_OK, "QI IIterable on an array");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_Map, &x), E_NOINTERFACE, "QI IMap on an array");
     check(S_OK == VEC(vec)->get_Size(vec, &size) && size == 3, "IVector size");
     check(S_OK == VEC(vec)->GetAt(vec, 1, &x) && type_is(x, Number) && S_OK == V(x)->GetNumber(x, &d) && d == 2, "GetAt(1)");
     rel(x);
@@ -439,21 +454,22 @@ static void test_vector(void)
         for (count = 0; count < (int)n; count++) rel(many[count]);
         rel(iter);
     }
-    rel(a); rel(b); rel(vec); rel(it); rel(val);
+    rel(a); rel(b); rel(vec); rel(it); rel(valc); rel(val);
 }
 
 static void test_map(void)
 {
     HRESULT hr;
     void *val = parse(L"{\"b\":\"x\",\"a\":1}", &hr), *map = NULL, *it = NULL, *x = NULL, *num;
+    void *valc = box(val);
     UINT32 size = 99;
     unsigned char found = 7, replaced = 7;
     HSTRING k;
     double d;
 
-    checkhr(BASE(val)->QueryInterface(val, &IID_Map, &map), S_OK, "QI IMap on an object");
-    checkhr(BASE(val)->QueryInterface(val, &IID_IterablePairs, &it), S_OK, "QI IIterable of pairs on an object");
-    checkhr(BASE(val)->QueryInterface(val, &IID_Vector, &x), E_NOINTERFACE, "QI IVector on an object");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_Map, &map), S_OK, "QI IMap on an object");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_IterablePairs, &it), S_OK, "QI IIterable of pairs on an object");
+    checkhr(BASE(valc)->QueryInterface(valc, &IID_Vector, &x), E_NOINTERFACE, "QI IVector on an object");
     check(S_OK == MAP(map)->get_Size(map, &size) && size == 2, "IMap size");
     k = hs(L"a");
     check(S_OK == MAP(map)->HasKey(map, k, &found) && found == 1, "HasKey of a member");
@@ -512,7 +528,7 @@ static void test_map(void)
         rel(iter);
     }
     check(stringify_is(val, L"{}"), "Clear empties the object");
-    rel(num); rel(map); rel(it); rel(val);
+    rel(num); rel(map); rel(it); rel(valc); rel(val);
 }
 
 /* GetView: read-only looks at an array and at an object */
@@ -534,7 +550,7 @@ static void test_views(void)
     void *many[4];
     HSTRING key;
 
-    BASE(arr)->QueryInterface(arr, &IID_Vector, &vec);
+    { void *c = box(arr); BASE(c)->QueryInterface(c, &IID_Vector, &vec); rel(c); }
     checkhr(VEC(vec)->GetView(vec, &view), S_OK, "IVector::GetView");
     check(view != NULL, "the view");
     checkhr(VEC(vec)->GetView(vec, NULL), E_POINTER, "GetView(NULL)");
@@ -574,7 +590,7 @@ static void test_views(void)
     check(S_OK == VV(view)->get_Size(view, &size) && size == 4, "the view keeps the array alive");
     rel(view);
 
-    BASE(obj)->QueryInterface(obj, &IID_Map, &map);
+    { void *c = box(obj); BASE(c)->QueryInterface(c, &IID_Map, &map); rel(c); }
     checkhr(MAP(map)->GetView(map, &mview), S_OK, "IMap::GetView");
     checkhr(MAP(map)->GetView(map, NULL), E_POINTER, "IMap::GetView(NULL)");
     check(S_OK == MV(mview)->get_Size(mview, &size) && size == 2, "map view size");
@@ -654,10 +670,10 @@ static void test_activation_and_names(void)
     { ULONG n2 = 0; IID *ids = NULL; check(BASE(val)->GetIids(val, &n2, &ids) == S_OK && n2 == 2 && ids, "GetIids of a value"); CoTaskMemFree(ids); }
     rel(val);
     val = parse(L"[]", &hr);
-    { ULONG n2 = 0; IID *ids = NULL; check(BASE(val)->GetIids(val, &n2, &ids) == S_OK && n2 == 5 && ids, "GetIids of an array"); CoTaskMemFree(ids); }
+    { ULONG n2 = 0; IID *ids = NULL; void *c = box(val); check(c && BASE(c)->GetIids(c, &n2, &ids) == S_OK && n2 == 5 && ids, "GetIids of an array"); CoTaskMemFree(ids); rel(c); }
     rel(val);
     val = parse(L"{}", &hr);
-    { ULONG n2 = 0; IID *ids = NULL; check(BASE(val)->GetIids(val, &n2, &ids) == S_OK && n2 == 6 && ids, "GetIids of an object (with IJsonObjectWithDefaultValues, 7721)"); CoTaskMemFree(ids); }
+    { ULONG n2 = 0; IID *ids = NULL; void *c = box(val); check(c && BASE(c)->GetIids(c, &n2, &ids) == S_OK && n2 == 6 && ids, "GetIids of an object (with IJsonObjectWithDefaultValues, 7721)"); CoTaskMemFree(ids); rel(c); }
     rel(val);
     val = parse(L"5", &hr);
     { void *x = NULL; checkhr(BASE(val)->QueryInterface(val, &IID_Insp, &x), S_OK, "QI IInspectable"); rel(x); }

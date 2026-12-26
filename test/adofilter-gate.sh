@@ -12,7 +12,9 @@
 #   - Sort under a filter sorts every row; adFilterPendingRecords shows a batch's changed rows
 # The driver is test/adomock-driver.c.
 #   WINE=/opt/wine-sg/bin/wine test/adofilter-gate.sh
-# Mutant: SG_MUTANT_ADO_FILTER_NONE (recordset.c: the filter shows every row).
+# Mutants: SG_MUTANT_ADO_FILTER_NONE (client_cursor.c: the view filter keeps every row),
+# SG_MUTANT_ADO_FILTER_NO_ADDED (client_cursor.c: a row added under a filter is not in its chapter),
+# SG_MUTANT_ADO_NO_WIDEN (client_cursor.c: UI4 bookmarks are not comparable, as VarCmp refuses them).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

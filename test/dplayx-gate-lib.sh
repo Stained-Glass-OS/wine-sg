@@ -16,7 +16,8 @@ HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
 [ -x "$WINESERVER" ] || WINESERVER="$(dirname "$WINE")/server/wineserver"
-MINGW="${MINGW:-x86_64-w64-mingw32-gcc}"
+# 32-bit: Wine 12 builds this DLL for i386 only, as Windows x64 ships it 32-bit only
+MINGW="${MINGW:-i686-w64-mingw32-gcc}"
 command -v "$MINGW" >/dev/null || { echo "SKIP: $MINGW not installed"; exit 77; }
 command -v xvfb-run >/dev/null || { echo "SKIP: needs xvfb-run"; exit 77; }
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
@@ -30,13 +31,14 @@ cleanup() { "$WINESERVER" -k 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT INT TERM
 TMPDIR=/var/tmp "$MINGW" -O1 -o "$T/probe.exe" "$HERE/$PROBE_SRC" -ldxguid -lole32 -luuid -luser32 -ladvapi32 \
     || { echo "FAIL  probe did not build"; exit 1; }
-TMPDIR=/var/tmp "$MINGW" -O1 -shared -o "$T/sgfakesp.dll" "$HERE/dplayx-fakesp.c" -ldxguid -luuid \
+TMPDIR=/var/tmp "$MINGW" -O1 -shared -Wl,--kill-at -o "$T/sgfakesp.dll" "$HERE/dplayx-fakesp.c" -ldxguid -luuid \
     || { echo "FAIL  test service provider did not build"; exit 1; }
 if [ ! -d "$WINEPREFIX/drive_c" ]; then
 mkdir -p "$WINEPREFIX"
 timeout -s KILL 300 env DISPLAY= "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
-reg() { timeout -s KILL 60 env DISPLAY= "$WINE" reg add "$@" /f >/dev/null 2>&1; }
+# the 32-bit registry view: dplayx is 32-bit only (as on Windows x64)
+reg() { timeout -s KILL 60 env DISPLAY= "$WINE" reg add "$@" /reg:32 /f >/dev/null 2>&1; }
 SP='HKLM\Software\Microsoft\DirectPlay\Service Providers\SG Fake Service Provider'
 LSP='HKLM\Software\Microsoft\DirectPlay\Lobby Providers\SG Fake Lobby Provider'
 reg "$SP" /v Guid /d '{7d2ab7e1-93a3-4a0a-8a07-5b2c43b24e01}'

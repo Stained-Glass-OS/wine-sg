@@ -120,11 +120,13 @@ int main(void)
     }
     IActiveScript_QueryInterface(s, &IID_Parse_, (void **)&p);
     {
-        /* the accessors exist in the IE11-document-mode engine: HTML | ES6 (0x400 | 0x103), as mshtml asks */
+        /* the accessors exist in the IE11-document-mode engine: HTML | ES6, as mshtml asks -- 0x400 | 0x104 in
+         * Wine 12 (it renumbered the engine versions: 0x102 IE9, 0x103 IE10, 0x104 IE11; 10.0's ES6 was 0x103
+         * and 0x104 a Wine-only ESNEXT, which has them too) */
         IActiveScriptProperty *prop = NULL;
         VARIANT ver;
         V_VT(&ver) = VT_I4;
-        V_I4(&ver) = 0x400 | 0x103;
+        V_I4(&ver) = 0x400 | 0x104;
         if (SUCCEEDED(IActiveScript_QueryInterface(s, &IID_Property_, (void **)&prop)))
         {
             IActiveScriptProperty_SetProperty(prop, SCRIPTPROP_INVOKEVERSIONING, NULL, &ver);

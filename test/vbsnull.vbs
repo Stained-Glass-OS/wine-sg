@@ -30,6 +30,8 @@ rs.Fields.Append "id", 3
 rs.Fields.Append "name", 202, 20, &H20   ' adFldIsNullable
 rs.Fields.Append "born", 7, , &H20       ' adDate
 rs.Fields.Append "note", 202, 20, &H20
+' a fabricated recordset adds rows only under an updatable lock (read-only, the default: 3251), as on Windows
+rs.LockType = 3
 rs.Open
 rs.AddNew
 rs("id") = 1

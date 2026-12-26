@@ -12,7 +12,7 @@ WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
 BUILD=$(dirname "$WINE")
 command -v xvfb-run >/dev/null || { echo "SKIP: needs xvfb-run"; exit 77; }
 [ -x "$WINE" ] || { echo "SKIP: no wine at $WINE"; exit 77; }
-TX="$BUILD/dlls/msscript.ocx/tests/x86_64-windows/msscript.ocx_test.exe"
+TX="$BUILD/dlls/msscript.ocx/tests/i386-windows/msscript.ocx_test.exe"
 [ -f "$TX" ] || { echo "SKIP: tests not built in $BUILD"; exit 77; }
 T=$(mktemp -d /var/tmp/sg-fastb-gapmsscript.XXXXXX)
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" WINESERVER

@@ -30,6 +30,15 @@ rs.Open
 Check rs.Supports(&H1000400) = True, "Supports(adAddNew) with a batch lock"
 Check rs.Supports(&H10000) = True, "Supports(adUpdateBatch) with a batch lock"
 
+' the edits below are immediate (adLockOptimistic): with a batch lock, CancelUpdate would also
+' undo the pending Update of the row, as Windows' ADO does through IRowsetUpdate::Undo
+Set rs = CreateObject("ADODB.Recordset")
+rs.Fields.Append "id", 3
+rs.Fields.Append "name", 200, 20
+rs.Fields.Append "note", 203, 100
+rs.LockType = 3
+rs.Open
+
 ' AddNew and Update with field lists
 rs.AddNew Array("id", "name"), Array(1, "one")
 Check rs.Fields("id").Value = 1 And rs.Fields("name").Value = "one", "AddNew with a field list"
@@ -74,10 +83,18 @@ Check c2 = "ef", "GetChunk returns the rest"
 Check IsNull(c3), "GetChunk returns Null at the end"
 rs.Update
 
-' precision and scale
-rs.Fields("id").Precision = 10
-rs.Fields("id").NumericScale = 2
-Check rs.Fields("id").Precision = 10 And rs.Fields("id").NumericScale = 2, "Precision and NumericScale can be set"
+' precision and scale: set while the recordset is closed, read-only once it is open (adErrObjectOpen)
+Set rp = CreateObject("ADODB.Recordset")
+rp.Fields.Append "amount", 131
+rp.Fields("amount").Precision = 10
+rp.Fields("amount").NumericScale = 2
+Check rp.Fields("amount").Precision = 10 And rp.Fields("amount").NumericScale = 2, "Precision and NumericScale can be set"
+rp.Open
+On Error Resume Next
+rp.Fields("amount").Precision = 12
+Check Err3(3705), "Precision is read-only on an open recordset (3705)"
+Err.Clear
+On Error GoTo 0
 
 ' properties
 Check rs.Fields("id").Properties.Count = 0, "a field has no counted properties"

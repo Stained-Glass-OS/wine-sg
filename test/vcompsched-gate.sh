@@ -34,6 +34,10 @@ for a in x86_64 i686; do
         if printf '%s\n' "$out" | grep -qx "rows_$n=1"; then pass "$a: $n thread(s): every row of a 0x62 dynamic loop ran once"
         else fail "$a: $n thread(s): every row of a 0x62 dynamic loop ran once"; fi
     done
+    for f in 42 52 62 72; do
+        if printf '%s\n' "$out" | grep -qx "flags_$f=1"; then pass "$a: flags 0x$f: chunks of one iteration"
+        else fail "$a: flags 0x$f: chunks of one iteration"; fi
+    done
     printf '%s\n' "$out" | grep -qx "done=1" && pass "$a: the probe ran to the end" || fail "$a: the probe ran to the end"
 done
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"

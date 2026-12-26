@@ -37,6 +37,16 @@ static obj *factory(const WCHAR *name, REFIID iid)
     return f;
 }
 static obj *as(void *o, REFIID iid) { obj *r = NULL; if (o) ((qi_fn)SLOT((obj *)o, 0))(o, iid, (void **)&r); return r; }
+/* the pointer rests there (the cursor over the island, as a person's would be: TrackMouseEvent's leave
+ * tracking posts WM_MOUSELEAVE at once when the cursor is elsewhere, as Windows does) */
+static void move_to(HWND w, int x, int y)
+{
+    POINT pt = { x, y };
+    ClientToScreen(w, &pt);
+    SetCursorPos(pt.x, pt.y);
+    SendMessageW(w, WM_MOUSEMOVE, 0, MAKELPARAM(x, y));
+}
+
 static void pump(int ms)
 {
     DWORD end = GetTickCount() + ms;
@@ -134,7 +144,7 @@ int main(void)
     printf("bitmapicon=%d\n", close_to(pixel(island, 20, 110), 0, 0, 255));
 
     /* the ToolTip shows its content in the tooltip colours */
-    SendMessageW(island, WM_MOUSEMOVE, 0, MAKELPARAM(130, 115));
+    move_to(island, 130, 115);
     pump(1200);
     while ((hwnd = FindWindowExW(NULL, hwnd, L"SgXamlPopup", NULL))) if (IsWindowVisible(hwnd)) { tip = hwnd; break; }
     printf("tooltip=%d,%d\n", tip != NULL, tip && close_to(pixel(tip, 4, 4), GetRValue(bk), GetGValue(bk), GetBValue(bk)));
@@ -143,9 +153,9 @@ int main(void)
         RECT rc1 = { 0 }, rc2 = { 0 };
         HWND tip2 = NULL;
         if (tip) GetClientRect(tip, &rc1);
-        SendMessageW(island, WM_MOUSEMOVE, 0, MAKELPARAM(250, 20));
+        move_to(island, 250, 20);
         pump(300);
-        SendMessageW(island, WM_MOUSEMOVE, 0, MAKELPARAM(230, 115));
+        move_to(island, 230, 115);
         pump(1200);
         hwnd = NULL;
         while ((hwnd = FindWindowExW(NULL, hwnd, L"SgXamlPopup", NULL))) if (IsWindowVisible(hwnd) && hwnd != tip) { tip2 = hwnd; break; }
@@ -155,7 +165,7 @@ int main(void)
     }
 
     /* FlyoutBase.ShowAttachedFlyout: the element's attached MenuFlyout, in a popup window */
-    SendMessageW(island, WM_MOUSEMOVE, 0, MAKELPARAM(250, 20));
+    move_to(island, 250, 20);
     pump(300);
     {
         obj *fb = factory(L"Windows.UI.Xaml.Controls.Primitives.FlyoutBase", &IID_FlyoutBaseStatics), *button = NULL, *menu = NULL;

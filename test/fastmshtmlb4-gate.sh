@@ -1,7 +1,8 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # mshtml the batch-4 mshtml behaviours (patch 3192): text ranges, status/indeterminate, form+select item+tags, URL file/mime/protocol props, frame+object props, location puts, comments, attribute nodes, current style, table, style element, HTML dialogs.
-# Mutants: SG_MUTANT_B4_RANGE, _ITEM, _URL, _STYLE, _TABLE, _ATTR, _LOC, _DLG, _SCRIPTDLG, _HTA
+# Mutants: SG_MUTANT_B4_RANGE, _ITEM, _URL, _STYLE, _TABLE, _LOC, _DLG, _SCRIPTDLG, _HTA (Wine 12: _ATTR retired,
+# attribute-node children are upstream's: none in quirks mode, as Windows)
 #
 #   WINE=/opt/wine-sg/bin/wine test/fastmshtmlb4-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)

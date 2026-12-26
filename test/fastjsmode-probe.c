@@ -91,6 +91,17 @@ int main(void)
     engine("E_SETPROTO6", 0x503, L"typeof Object.setPrototypeOf");
     engine("E_SETPROTO5", 0x502, L"typeof Object.setPrototypeOf");
     engine("E_SETPROTO_USE", 0x503, L"var p={a:1}; var o={}; var r=Object.setPrototypeOf(o,p); var e1='no'; try{Object.setPrototypeOf(undefined,p);}catch(x){e1='thrown';} var e2='no'; try{Object.setPrototypeOf(o,5);}catch(x){e2='thrown';} (r===o)+','+o.a+','+(Object.getPrototypeOf(o)===p)+','+(Object.setPrototypeOf(5,null)===5)+','+e1+','+e2");
+    /* Wine 12 numbers the engine's versions as mshtml passes them: 0x102 IE9, 0x103 IE10 (ES5_1),
+     * 0x104 IE11 (ES6); 10 had 0x103 for IE11 and a Wine-only 0x104 with the ES6 Math functions.
+     * NUM tells the gate which numbering this build has (0x104 with Math.trunc: 10's) */
+    engine("NUM", 0x504, mt);
+    engine("E12_ES5", 0x503, t);
+    engine("E12_ES5_NOTYPED", 0x502, t);
+    engine("E12_ES6", 0x504, t);
+    engine("E12_ES6_MATH", 0x504, mt);
+    engine("E12_SETPROTO6", 0x504, L"typeof Object.setPrototypeOf");
+    engine("E12_SETPROTO5", 0x503, L"typeof Object.setPrototypeOf");
+    engine("E12_SETPROTO_USE", 0x504, L"var p={a:1}; var o={}; var r=Object.setPrototypeOf(o,p); var e1='no'; try{Object.setPrototypeOf(undefined,p);}catch(x){e1='thrown';} var e2='no'; try{Object.setPrototypeOf(o,5);}catch(x){e2='thrown';} (r===o)+','+o.a+','+(Object.getPrototypeOf(o)===p)+','+(Object.setPrototypeOf(5,null)===5)+','+e1+','+e2");
     html("H9", 9); html("H10", 10); html("H11", 11);
     P("DONE\n");
     return 0;

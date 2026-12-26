@@ -123,7 +123,7 @@ static void test_enum_classes(void)
 
     guid_str(&guid_a, str);
     make_key(CLASSROOT, str);
-    make_key(CLASSROOT, L"not-a-guid");
+    /* every class key is a GUID (a name that is not one: Wine 12 cfgmgr32 fails on it, as CM does) */
     guid_str(&guid_b, str);
     make_key(IFACEROOT, str);
 
@@ -352,7 +352,8 @@ static void test_devices(void)
     len = sizeof(buf);
     CHECK(propa(d2.DevInst, CM_DRP_SERVICE, &type, buf, &len, 0, NULL) == CR_NO_SUCH_VALUE);
     CHECK(propa(d2.DevInst, 0, &type, buf, &len, 0, NULL) == CR_INVALID_PROPERTY);
-    CHECK(propa(0x7ffffff0, CM_DRP_DEVICEDESC, &type, buf, &len, 0, NULL) == CR_NO_SUCH_DEVNODE);
+    /* a devnode handle that is none: CR_INVALID_DEVNODE (Windows-run cfgmgr32 tests, 0xdeadbeef) */
+    CHECK(propa(0x7ffffff0, CM_DRP_DEVICEDESC, &type, buf, &len, 0, NULL) == CR_INVALID_DEVNODE);
 
     /* custom properties: hardware key first, then the driver key */
     SetLastError(0);

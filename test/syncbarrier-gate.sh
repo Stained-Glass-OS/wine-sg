@@ -3,7 +3,8 @@
 # kernel32/kernelbase: synchronization barriers (patches/sg/9709; test/syncbarrier-probe.c). GnuCash imports
 # InitializeSynchronizationBarrier/EnterSynchronizationBarrier statically and did not load. Four threads,
 # thousands of phases: nobody leaves early, exactly one TRUE per phase.
-# Mutant: SG_MUTANT_BARRIER_NOWAIT (dlls/kernelbase/sync.c).
+# Wine 12: the barriers are upstream's (9709 dropped; Windows-tested in kernel32's tests/sync.c): the
+# SG_MUTANT_BARRIER_NOWAIT mutant is retired, the gate stays as a regression test.
 #   WINE=/opt/wine-sg/bin/wine test/syncbarrier-gate.sh
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)

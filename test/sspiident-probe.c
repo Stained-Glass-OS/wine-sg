@@ -52,7 +52,8 @@ int main(void)
     CHECK(compare(id1, id3, &same_user, &same_id) == 0 && same_user == TRUE && same_id == FALSE);
     CHECK(encode(L"alice", L"EVERGREEN", L"pw1", &id4) == 0);
     CHECK(compare(id1, id4, &same_user, &same_id) == 0 && same_user == FALSE && same_id == FALSE);
-    CHECK(marshal(id1, &len, &bytes) == 0 && bytes && len > 40 && *(ULONG *)bytes == 0x201);
+    /* the version is SEC_WINNT_AUTH_IDENTITY_VERSION, 0x200 (Wine's Windows-run secur32 test test_SspiMarshalAuthIdentity) */
+    CHECK(marshal(id1, &len, &bytes) == 0 && bytes && len > 40 && *(ULONG *)bytes == 0x200);
     CHECK(unmarshal(len, bytes, &id5) == 0 && id5);
     CHECK(id5 && compare(id1, id5, &same_user, &same_id) == 0 && same_user == TRUE && same_id == TRUE);
     u = d = p = NULL;

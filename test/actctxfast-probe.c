@@ -56,7 +56,10 @@ int main(void)
     memset(&frame, 0xcc, sizeof(frame));
     ret = activate(&frame, ctx);
     CHECK(ret == &frame.previous, "returns the embedded frame: %p / %p", ret, &frame.previous);
-    CHECK(frame.size == sizeof(frame) && frame.format == 1, "size %Iu format %lu", frame.size, frame.format);
+    /* Windows leaves the caller's Size and Format as they were (Wine 12's Windows-run
+     * kernel32:actctx test: "Size and Format don't seem to be checked") */
+    CHECK(frame.size == (SIZE_T)0xcccccccccccccccc && frame.format == 0xcccccccc, "size %Iu format %lu untouched",
+          frame.size, frame.format);
     CHECK(frame.ctx == ctx && frame.previous == NULL && frame.flags == 0, "ctx %p prev %p flags %lx", frame.ctx, frame.previous, frame.flags);
     ret = NULL;
     GetCurrentActCtx(&ret);
@@ -72,8 +75,8 @@ int main(void)
     st = query(ActivationContextBasicInformation, NULL, 0, &len);
     CHECK(st == (LONG)0xC0000023 && len == sizeof(info), "small buffer st %#lx len %Iu", st, len);
 
-    ret = deactivate(&frame);
-    CHECK(ret == NULL, "deactivate returns the previous frame: %p", ret);
+    /* no return value is checked: Wine 12's Windows-run test calls it as a void function */
+    deactivate(&frame);
     ret = (void *)1;
     GetCurrentActCtx(&ret);
     CHECK(ret == NULL, "nothing active again: %p", ret);
@@ -90,7 +93,7 @@ int main(void)
     ret = (void *)1;
     GetCurrentActCtx(&ret);
     CHECK(ret == NULL, "stack empty: %p", ret);
-    CHECK(frame.size == sizeof(frame) && frame.ctx == ctx, "caller frame untouched");
+    CHECK(frame.size == (SIZE_T)0xcccccccccccccccc && frame.ctx == ctx, "caller frame untouched");
     /* the context lost no reference to the caller frame: it still works */
     {
         ACTIVATION_CONTEXT_BASIC_INFORMATION bi;

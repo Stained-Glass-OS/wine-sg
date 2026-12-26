@@ -5,7 +5,7 @@
  * the way dumpcap does (pcap_create, snap length, promiscuous, a 250 ms read timeout,
  * pcap_activate), filters "udp port 9" and reads until COUNT (default 3) packets came or 15 s
  * passed. Prints activate=RC, err=... (when refused), timeouts=N (reads that came back empty
- * after the read timeout), packets=N, nonblock=RC/N, stats=RC/N. */
+ * after the read timeout), packets=N, nonblock=RC/N, nonblockslowest=MS, stats=RC/N. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -81,6 +81,19 @@ int main(int argc, char **argv)
     got = 0;
     while (GetTickCount() - start < 50) if (p_pcap_next_ex(p, &hdr, &data) == 0) got++;
     printf("nonblock=%d/%d\n", r, got > 1);
+    /* half a second more: the slowest non-blocking read (a read that waited for the next packet the
+     * filter keeps takes up to the 150 ms between them) */
+    {
+        DWORD slowest = 0, t0, d;
+        start = GetTickCount();
+        while (GetTickCount() - start < 500)
+        {
+            t0 = GetTickCount();
+            p_pcap_next_ex(p, &hdr, &data);
+            if ((d = GetTickCount() - t0) > slowest) slowest = d;
+        }
+        printf("nonblockslowest=%lu\n", (unsigned long)slowest);
+    }
     memset(&st, 0, sizeof(st));
     r = p_pcap_stats(p, &st);
     printf("stats=%d/%d (%u)\n", r, st.ps_recv >= (unsigned int)want, st.ps_recv);

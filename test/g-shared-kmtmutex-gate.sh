@@ -2,13 +2,13 @@
 . "$(dirname "$0")/scratch-home.sh"
 # G-SHARED: D3DKMT keyed mutexes (win32u, patch 3322): CreateKeyedMutex(2), OpenKeyedMutex(2/FromNtHandle), Acquire and Release
 # (the key, timeouts, owner rules), a mutex that goes back and forth between two processes with a counter in a shared resource
-# (ShareObjects of a resource with its mutex), a mutex destroyed with its owner and one whose owner process exits (abandoned).
+# (ShareObjects of a resource with its mutex and synchronization object, as DXGI shares them), a mutex destroyed with its owner and one whose owner process exits (abandoned).
 # Probe: test/g-shared-kmtmutex-probe.c, 64-bit and 32-bit, under Xvfb.
 #
 #   WINE=/opt/wine-sg/bin/wine test/g-shared-kmtmutex-gate.sh
 #   WINE_INCLUDE=<wine source include dir> when the installed headers lack ddk/d3dkmthk.h
-# Mutants (win32u d3dkmt.c): SG_MUTANT_KMT_NO_ABANDON, SG_MUTANT_KMT_REACQUIRE_WAITS, SG_MUTANT_KMT_MX_NOKEY,
-# SG_MUTANT_KMT_MX_NOOWNER, SG_MUTANT_KMT_MX_MERGE.
+# Mutants (3322): SG_MUTANT_KMT_MUTEX_NO_OWNER_CHECK (win32u d3dkmt.c: another object of the mutex releases it),
+# SG_MUTANT_KMT_MUTEX_NO_THREAD_ABANDON (server thread.c: a holder that exits leaves the mutex held).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -26,6 +26,7 @@ cleanup() {
     [ -n "$XP" ] && kill "$XP" 2>/dev/null
     rm -f "/tmp/.X${DPY}-lock"
     WINEPREFIX="$T/prefix" "$WINESERVER" -k 2>/dev/null
+    sg_kill_prefix "$T/prefix" 2>/dev/null
     rm -rf "$T"
 }
 trap cleanup EXIT INT TERM

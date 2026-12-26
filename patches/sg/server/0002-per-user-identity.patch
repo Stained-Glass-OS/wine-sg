@@ -41,26 +41,256 @@ forwarded: not-needed
  Stained Glass OS does not submit patches upstream; see ADR 0006.
 last-update: 2026-09-22
 
---- a/server/security.h
-+++ b/server/security.h
-@@ -46,6 +46,14 @@
+diff --git a/server/process.c b/server/process.c
+index 7655a472be..26dc1b1068 100644
+--- a/server/process.c
++++ b/server/process.c
+@@ -593,7 +593,7 @@ static void start_sigkill_timer( struct process *process )
+ struct process *create_process( int fd, struct process *parent, unsigned int flags,
+                                 const struct startup_info_data *info,
+                                 const struct security_descriptor *sd, const obj_handle_t *handles,
+-                                unsigned int handle_count, struct token *token )
++                                unsigned int handle_count, struct token *token, uid_t peer_uid )
+ {
+     struct process *process;
  
- extern const struct sid world_sid;
- extern const struct sid local_user_sid;
+@@ -668,10 +668,24 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
+     if (!(process->sync = create_internal_sync( 1, 0 ))) goto error;
+ 
+     /* create the handle table */
++    process->peer_uid = parent ? parent->peer_uid : peer_uid;
 +
-+/* Stained Glass OS: identity of the user a connection belongs to.
-+ * sg_system_prefix_uid is the owner of a shared prefix -- see request.c. */
-+extern int sg_system_prefix;
-+extern uid_t sg_system_prefix_uid;
-+extern struct token *token_create_for_uid( unsigned primary, int impersonation_level,
-+                                           int elevation, unsigned int session_id, uid_t uid );
-+extern void sg_ensure_user_hive( uid_t uid );
- extern const struct sid local_system_sid;
- extern const struct sid builtin_users_sid;
- extern const struct sid builtin_admins_sid;
+     if (!parent)
+     {
+         process->handles = alloc_handle_table( process, 0 );
+-        process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, default_session_id );
++        /* On a shared prefix the token says who actually connected; otherwise
++         * keep upstream's behaviour of giving every process an administrator's
++         * token, so ordinary prefixes are unaffected. */
++        if (sg_system_prefix)
++        {
++            /* The user's hive has to exist before anything touches HKCU, and
++             * this is the first moment we know which user that is. */
++            sg_ensure_user_hive( process->peer_uid );
++            process->token = token_create_for_uid( TRUE, -1, TokenElevationTypeLimited,
++                                                   default_session_id, process->peer_uid );
++        }
++        else
++            process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, default_session_id );
+         process->affinity = ~0;
+     }
+     else
+@@ -1268,7 +1282,8 @@ DECL_HANDLER(new_process)
+     }
+ 
+     if (!(process = create_process( socket_fd, parent, req->flags, info->data, params.sd,
+-                                    handles, req->handles_size / sizeof(*handles), token )))
++                                    handles, req->handles_size / sizeof(*handles), token,
++                                    parent->peer_uid )))
+         goto done;
+ 
+     process->machine = req->machine;
+diff --git a/server/process.h b/server/process.h
+index f5f2fab067..4200b3b48d 100644
+--- a/server/process.h
++++ b/server/process.h
+@@ -53,6 +53,7 @@ struct process
+     unsigned short       machine;         /* client machine type */
+     unsigned int         page_size;       /* client page size */
+     int                  unix_pid;        /* Unix pid for final SIGKILL */
++    uid_t                peer_uid;        /* Unix uid this process belongs to (Stained Glass) */
+     int                  exit_code;       /* process exit code */
+     int                  running_threads; /* number of threads running in this process */
+     int                  user_threads;    /* number of user threads running in this process */
+@@ -103,7 +104,8 @@ extern void *get_ptid_entry( unsigned int id );
+ extern struct process *create_process( int fd, struct process *parent, unsigned int flags,
+                                        const struct startup_info_data *info,
+                                        const struct security_descriptor *sd, const obj_handle_t *handles,
+-                                       unsigned int handle_count, struct token *token );
++                                       unsigned int handle_count, struct token *token,
++                                       uid_t peer_uid );
+ extern data_size_t get_process_startup_info_size( struct process *process );
+ extern struct thread *get_process_first_thread( struct process *process );
+ extern struct process *get_process_from_id( process_id_t id );
+diff --git a/server/registry.c b/server/registry.c
+index e71d02350b..68318ced36 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -143,7 +143,13 @@ struct save_branch_info
+     const char  *filename;
+ };
+ 
+-#define MAX_SAVE_BRANCH_INFO 3
++/* Stained Glass OS: upstream needs exactly three save branches -- system.reg,
++ * userdef.reg and the single user.reg -- so the limit is 3. A shared prefix
++ * adds one per user who logs in, and with the original limit there is no room
++ * for even one: the assertion in load_init_registry_from_file() fires on the
++ * first user hive rather than on some later edge case. */
++#define MAX_SAVE_BRANCH_INFO (3 + SG_MAX_USER_HIVES)
++#define SG_MAX_USER_HIVES 64
+ static int save_branch_count;
+ static struct save_branch_info save_branch_info[MAX_SAVE_BRANCH_INFO];
+ 
+@@ -1825,6 +1831,84 @@ static void init_supported_machines(void)
+     native_machine = supported_machines[0];
+ }
+ 
++/* Stained Glass OS: make sure a user's HKEY_CURRENT_USER hive exists.
++ *
++ * init_registry() below loads exactly one user hive, for one SID, at server
++ * startup -- upstream's own FIXME there says as much. That is fine when a
++ * prefix has one user and wrong as soon as it has two: with a SID per uid,
++ * every user but the first finds \\Registry\\User\\<their SID> missing and
++ * every HKCU operation fails with OBJECT_NAME_NOT_FOUND.
++ *
++ * So per-uid SIDs and per-user hives are not independent changes: doing the
++ * first without the second breaks HKCU for everyone.
++ *
++ * Hives are created on demand, when a process belonging to that user first
++ * appears, and saved to user-<uid>.reg beside system.reg.
++ */
++static uid_t sg_loaded_uids[SG_MAX_USER_HIVES];
++static unsigned int sg_loaded_uid_count;
++
++void sg_ensure_user_hive( uid_t uid )
++{
++    const struct sid *sid;
++    struct unicode_str path;
++    WCHAR *path_str;
++    struct key *key;
++    char *filename;
++    unsigned int i;
++
++    if (!sg_system_prefix || !root_key) return;
++
++    /* Track what we have loaded explicitly rather than probing the registry.
++     * Each load registers a save branch, and there is a hard limit on those --
++     * getting the "already loaded" test wrong does not merely reload, it
++     * trips an assertion in load_init_registry_from_file() once enough
++     * processes have started. */
++    for (i = 0; i < sg_loaded_uid_count; i++)
++        if (sg_loaded_uids[i] == uid) return;
++    if (sg_loaded_uid_count >= ARRAY_SIZE(sg_loaded_uids)) return;
++
++    sid = security_unix_uid_to_sid( uid );
++    if (!(path_str = format_user_registry_path( sid, &path ))) return;
++
++    {
++        struct object_params params = { .ops = &key_ops, .root = &root_key->obj, .name = path };
++        key = open_named_object( &params );
++    }
++    if (key)   /* already there */
++    {
++        release_object( key );
++        free( path_str );
++        sg_loaded_uids[sg_loaded_uid_count++] = uid;
++        return;
++    }
++    clear_error();
++
++    /* the hive files live in the config dir, which is not where we are */
++    if (fchdir( config_dir_fd ) == -1)
++    {
++        free( path_str );
++        return;
++    }
++
++    if (!(key = create_key_recursive( root_key, path, current_time )))
++    {
++        free( path_str );
++        return;
++    }
++
++    /* load_init_registry_from_file() keeps the pointer for saving, so this
++     * string has to outlive the call. */
++    if (asprintf( &filename, "user-%u.reg", (unsigned int)uid ) != -1)
++    {
++        load_init_registry_from_file( filename, key );
++        sg_loaded_uids[sg_loaded_uid_count++] = uid;
++    }
++
++    release_object( key );
++    free( path_str );
++}
++
+ /* registry initialisation */
+ void init_registry(void)
+ {
+@@ -2128,6 +2212,7 @@ DECL_HANDLER(create_key)
+     unsigned int access = req->access;
+     struct key_init_data data = { .options = req->options, .modif = current_time };
+     struct object_params params = { .ops = &key_ops, .init_data = &data };
++    int open_only = 0;
+ 
+     if (!get_req_object_attributes( &params )) return;
+     if (params.root) release_object( params.root );
+@@ -2143,9 +2228,32 @@ DECL_HANDLER(create_key)
+         params.root = get_wow6432_parent( parent, access, params.name );
+     }
+ 
+-    if ((key = params.name.len ? create_named_object( &params ) : open_named_object( &params )))
++    /* Stained Glass OS: creating a subkey must be permitted by the *parent*.
++     *
++     * Upstream never checks this, and does not need to: with one all-powerful
++     * user, the answer is always yes. It is also why a restrictive descriptor
++     * on a key does not protect it -- the check that would consult it is not
++     * reached, and the handle for a freshly created key is then allocated with
++     * alloc_handle_no_access_check(). Without this, "non-admin cannot write
++     * HKLM\Software\Policies" cannot hold however the descriptor is written.
++     *
++     * A refusal here is not necessarily an error: the caller may be opening a
++     * key that already exists, which is governed by that key's own descriptor
++     * rather than the parent's. So fall through to an open rather than
++     * failing, and let the child's descriptor decide. */
++    if (parent && sg_system_prefix && params.name.len)
++    {
++        unsigned int parent_access = KEY_CREATE_SUB_KEY;
++        if (!check_object_access( NULL, params.root ? params.root : &parent->obj, &parent_access ))
++        {
++            clear_error();
++            open_only = 1;
++        }
++    }
++
++    if ((key = params.name.len && !open_only ? create_named_object( &params ) : open_named_object( &params )))
+     {
+-        if (!params.name.len || get_error() == STATUS_OBJECT_NAME_EXISTS)
++        if (!params.name.len || open_only || get_error() == STATUS_OBJECT_NAME_EXISTS)
+         {
+             if (key->flags & KEY_PREDEF) set_error( STATUS_PREDEFINED_HANDLE );
+             if (!(access & KEY_WOW64_64KEY)) key = grab_wow6432node( key );
+@@ -2153,6 +2261,26 @@ DECL_HANDLER(create_key)
+         }
+         else
+         {
++            /* Stained Glass OS: give the new key a security descriptor.
++             *
++             * Wine leaves obj->sd NULL when none is supplied, and
++             * check_object_access() returns TRUE unconditionally for an object
++             * with no descriptor. So the registry is not merely under-checked --
++             * there is nothing to check against, and no descriptor written to a
++             * key can protect it while its neighbours have none.
++             *
++             * The descriptor comes from the creating process's token, so a key
++             * belongs to whoever made it: owner, primary group and the token's
++             * default DACL. For an ordinary user that DACL names Local System and
++             * the user, which is what makes another user's write fail. */
++            if (sg_system_prefix && !params.sd && current->process->token && !key->obj.sd)
++            {
++                static const struct security_descriptor empty_sd;
++                set_sd_defaults_from_token( &key->obj, &empty_sd,
++                                            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
++                                            DACL_SECURITY_INFORMATION,
++                                            current->process->token );
++            }
+             reply->hkey = alloc_handle_no_access_check( current->process, key,
+                                                         access, params.attr );
+             if (parent) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
+diff --git a/server/request.c b/server/request.c
+index bd0c42745b..348f019398 100644
 --- a/server/request.c
 +++ b/server/request.c
-@@ -144,6 +144,11 @@
+@@ -121,6 +121,11 @@ static struct master_socket *master_socket;  /* the master socket object */
   */
  static int system_prefix;        /* nonzero if the prefix is marked shared */
  static gid_t config_dir_gid;     /* group owning the shared prefix */
@@ -72,7 +302,7 @@ last-update: 2026-09-22
  static uid_t server_dir_uid;     /* owner of the shared server directory */
  static gid_t server_dir_gid;     /* group allowed to use the shared prefix */
  
-@@ -600,11 +605,12 @@
+@@ -580,11 +585,12 @@ static int uid_in_group( uid_t uid, gid_t gid )
   * Admitted: root, the owner of the server directory, and members of the group
   * owning it. Which users that group contains is an administrative decision,
   * expressed with ordinary Unix tools rather than a policy file of our own. */
@@ -86,7 +316,7 @@ last-update: 2026-09-22
      if (!system_prefix) return 1;
  
      if (getsockopt( client, SOL_SOCKET, SO_PEERCRED, &cred, &len ) == -1)
-@@ -613,6 +619,7 @@
+@@ -593,6 +599,7 @@ static int check_peer_credentials( int client )
          fprintf( stderr, "wineserver: cannot read peer credentials, refusing connection\n" );
          return 0;
      }
@@ -94,7 +324,7 @@ last-update: 2026-09-22
      if (cred.uid == 0 || cred.uid == server_dir_uid) return 1;
      if (uid_in_group( cred.uid, server_dir_gid )) return 1;
  
-@@ -639,15 +646,16 @@
+@@ -619,15 +626,16 @@ static void master_socket_poll_event( struct fd *fd, int event )
          struct process *process;
          struct sockaddr_un dummy;
          socklen_t len = sizeof(dummy);
@@ -111,9 +341,9 @@ last-update: 2026-09-22
 -        if ((process = create_process( client, NULL, 0, NULL, NULL, NULL, 0, NULL )))
 +        if ((process = create_process( client, NULL, 0, NULL, NULL, NULL, 0, NULL, peer_uid )))
          {
-             create_thread( -1, process, NULL );
-             release_object( process );
-@@ -761,6 +769,11 @@
+             struct thread *thread = create_thread( -1, process, NULL );
+             if (thread) add_process_thread( process, thread );
+@@ -742,6 +750,11 @@ static char *create_server_dir( int force )
      if (system_prefix)
      {
          config_dir_gid = st.st_gid;
@@ -125,9 +355,30 @@ last-update: 2026-09-22
          if (access( ".", R_OK | W_OK | X_OK ) == -1)
              fatal_error( "%s: no access to the system prefix for uid %u\n", config_dir, getuid() );
      }
+diff --git a/server/security.h b/server/security.h
+index fa5324c05f..6cc00002ff 100644
+--- a/server/security.h
++++ b/server/security.h
+@@ -46,6 +46,14 @@ extern const struct luid SeCreateGlobalPrivilege;
+ 
+ extern const struct sid world_sid;
+ extern const struct sid local_user_sid;
++
++/* Stained Glass OS: identity of the user a connection belongs to.
++ * sg_system_prefix_uid is the owner of a shared prefix -- see request.c. */
++extern int sg_system_prefix;
++extern uid_t sg_system_prefix_uid;
++extern struct token *token_create_for_uid( unsigned primary, int impersonation_level,
++                                           int elevation, unsigned int session_id, uid_t uid );
++extern void sg_ensure_user_hive( uid_t uid );
+ extern const struct sid local_system_sid;
+ extern const struct sid builtin_users_sid;
+ extern const struct sid builtin_admins_sid;
+diff --git a/server/token.c b/server/token.c
+index 6c3b880e36..1926760adf 100644
 --- a/server/token.c
 +++ b/server/token.c
-@@ -82,6 +82,10 @@
+@@ -81,6 +81,10 @@ static const struct sid interactive_sid = { SID_REVISION, 1, SECURITY_NT_AUTHORI
  static const struct sid anonymous_logon_sid = { SID_REVISION, 1, SECURITY_NT_AUTHORITY, { SECURITY_ANONYMOUS_LOGON_RID } };
  static const struct sid authenticated_user_sid = { SID_REVISION, 1, SECURITY_NT_AUTHORITY, { SECURITY_AUTHENTICATED_USER_RID } };
  static const struct sid high_label_sid = { SID_REVISION, 1, SECURITY_MANDATORY_LABEL_AUTHORITY, { SECURITY_MANDATORY_HIGH_RID } };
@@ -138,7 +389,7 @@ last-update: 2026-09-22
  
  static struct luid prev_luid_value = { 1000, 0 };
  
-@@ -198,8 +202,49 @@
+@@ -191,8 +195,49 @@ void security_set_thread_token( struct thread *thread, obj_handle_t handle )
      }
  }
  
@@ -188,7 +439,7 @@ last-update: 2026-09-22
      /* very simple mapping: either the current user or not the current user */
      if (uid == getuid())
          return &local_user_sid;
-@@ -739,6 +784,46 @@
+@@ -749,6 +794,46 @@ struct token *get_token_obj( struct process *process, obj_handle_t handle, unsig
      return (struct token *)get_handle_obj( process, handle, access, &token_ops );
  }
  
@@ -235,7 +486,7 @@ last-update: 2026-09-22
  struct token *token_create_admin( unsigned primary, int impersonation_level, int elevation, unsigned int session_id )
  {
      struct token *token = NULL;
-@@ -805,6 +890,100 @@
+@@ -813,6 +898,100 @@ struct token *token_create_admin( unsigned primary, int impersonation_level, int
      return token;
  }
  
@@ -336,229 +587,3 @@ last-update: 2026-09-22
  static struct privilege *token_find_privilege( struct token *token, struct luid luid, int enabled_only )
  {
      struct privilege *privilege;
---- a/server/process.h
-+++ b/server/process.h
-@@ -50,6 +50,7 @@
-     timeout_t            sigkill_delay;   /* delay before final SIGKILL */
-     unsigned short       machine;         /* client machine type */
-     int                  unix_pid;        /* Unix pid for final SIGKILL */
-+    uid_t                peer_uid;        /* Unix uid this process belongs to (Stained Glass) */
-     int                  exit_code;       /* process exit code */
-     int                  running_threads; /* number of threads running in this process */
-     timeout_t            start_time;      /* absolute time at process start */
-@@ -96,7 +97,8 @@
- extern struct process *create_process( int fd, struct process *parent, unsigned int flags,
-                                        const struct startup_info_data *info,
-                                        const struct security_descriptor *sd, const obj_handle_t *handles,
--                                       unsigned int handle_count, struct token *token );
-+                                       unsigned int handle_count, struct token *token,
-+                                       uid_t peer_uid );
- extern data_size_t get_process_startup_info_size( struct process *process );
- extern struct thread *get_process_first_thread( struct process *process );
- extern struct process *get_process_from_id( process_id_t id );
---- a/server/process.c
-+++ b/server/process.c
-@@ -641,7 +641,7 @@
- struct process *create_process( int fd, struct process *parent, unsigned int flags,
-                                 const struct startup_info_data *info,
-                                 const struct security_descriptor *sd, const obj_handle_t *handles,
--                                unsigned int handle_count, struct token *token )
-+                                unsigned int handle_count, struct token *token, uid_t peer_uid )
- {
-     struct process *process;
- 
-@@ -709,10 +709,24 @@
-     if (!(process->msg_fd = create_anonymous_fd( &process_fd_ops, fd, &process->obj, 0 ))) goto error;
- 
-     /* create the handle table */
-+    process->peer_uid = parent ? parent->peer_uid : peer_uid;
-+
-     if (!parent)
-     {
-         process->handles = alloc_handle_table( process, 0 );
--        process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, default_session_id );
-+        /* On a shared prefix the token says who actually connected; otherwise
-+         * keep upstream's behaviour of giving every process an administrator's
-+         * token, so ordinary prefixes are unaffected. */
-+        if (sg_system_prefix)
-+        {
-+            /* The user's hive has to exist before anything touches HKCU, and
-+             * this is the first moment we know which user that is. */
-+            sg_ensure_user_hive( process->peer_uid );
-+            process->token = token_create_for_uid( TRUE, -1, TokenElevationTypeLimited,
-+                                                   default_session_id, process->peer_uid );
-+        }
-+        else
-+            process->token = token_create_admin( TRUE, -1, TokenElevationTypeLimited, default_session_id );
-         process->affinity = ~0;
-     }
-     else
-@@ -1295,7 +1309,8 @@
-     }
- 
-     if (!(process = create_process( socket_fd, parent, req->flags, info->data, sd,
--                                    handles, req->handles_size / sizeof(*handles), token )))
-+                                    handles, req->handles_size / sizeof(*handles), token,
-+                                    parent->peer_uid )))
-         goto done;
- 
-     process->machine = req->machine;
---- a/server/registry.c
-+++ b/server/registry.c
-@@ -140,7 +140,13 @@
-     const char  *filename;
- };
- 
--#define MAX_SAVE_BRANCH_INFO 3
-+/* Stained Glass OS: upstream needs exactly three save branches -- system.reg,
-+ * userdef.reg and the single user.reg -- so the limit is 3. A shared prefix
-+ * adds one per user who logs in, and with the original limit there is no room
-+ * for even one: the assertion in load_init_registry_from_file() fires on the
-+ * first user hive rather than on some later edge case. */
-+#define MAX_SAVE_BRANCH_INFO (3 + SG_MAX_USER_HIVES)
-+#define SG_MAX_USER_HIVES 64
- static int save_branch_count;
- static struct save_branch_info save_branch_info[MAX_SAVE_BRANCH_INFO];
- 
-@@ -855,6 +861,29 @@
- 
-     if (!(access & KEY_WOW64_64KEY)) attributes |= OBJ_KEY_WOW64;
- 
-+    /* Stained Glass OS: creating a subkey must be permitted by the *parent*.
-+     *
-+     * Upstream never checks this, and does not need to: with one all-powerful
-+     * user, the answer is always yes. It is also why a restrictive descriptor
-+     * on a key does not protect it -- the check that would consult it is not
-+     * reached, and the handle for a freshly created key is then allocated with
-+     * alloc_handle_no_access_check(). Without this, "non-admin cannot write
-+     * HKLM\Software\Policies" cannot hold however the descriptor is written.
-+     *
-+     * A refusal here is not necessarily an error: the caller may be opening a
-+     * key that already exists, which is governed by that key's own descriptor
-+     * rather than the parent's. So fall through to an open rather than
-+     * failing, and let the child's descriptor decide. */
-+    if (parent && sg_system_prefix)
-+    {
-+        unsigned int parent_access = KEY_CREATE_SUB_KEY;
-+        if (!check_object_access( NULL, &parent->obj, &parent_access ))
-+        {
-+            clear_error();
-+            return open_key( parent, name, access, attributes );
-+        }
-+    }
-+
-     if (!(key = create_key_object( &parent->obj, name, attributes, options, current_time, sd )))
-         return NULL;
- 
-@@ -865,6 +894,30 @@
-     }
-     else
-     {
-+        /* Stained Glass OS: give the new key a security descriptor.
-+         *
-+         * Wine leaves obj->sd NULL when none is supplied, and
-+         * check_object_access() returns TRUE unconditionally for an object
-+         * with no descriptor. So the registry is not merely under-checked --
-+         * there is nothing to check against, and no descriptor written to a
-+         * key can protect it while its neighbours have none.
-+         *
-+         * The descriptor comes from the creating process's token, so a key
-+         * belongs to whoever made it: owner, primary group and the token's
-+         * default DACL. For an ordinary user that DACL names Local System and
-+         * the user, which is what makes another user's write fail.
-+         *
-+         * Only when there is a current thread: the registry is also built
-+         * during server startup, while system.reg is loaded, and there is no
-+         * token to derive anything from then. */
-+        if (sg_system_prefix && !sd && current && current->process->token && !key->obj.sd)
-+        {
-+            static const struct security_descriptor empty_sd;
-+            set_sd_defaults_from_token( &key->obj, &empty_sd,
-+                                        OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION |
-+                                        DACL_SECURITY_INFORMATION,
-+                                        current->process->token );
-+        }
-         if (parent) touch_key( get_parent( key ), REG_NOTIFY_CHANGE_NAME );
-         if (debug_level > 1) dump_operation( key, NULL, "Create" );
-     }
-@@ -1868,6 +1921,80 @@
-     native_machine = supported_machines[0];
- }
- 
-+/* Stained Glass OS: make sure a user's HKEY_CURRENT_USER hive exists.
-+ *
-+ * init_registry() below loads exactly one user hive, for one SID, at server
-+ * startup -- upstream's own FIXME there says as much. That is fine when a
-+ * prefix has one user and wrong as soon as it has two: with a SID per uid,
-+ * every user but the first finds \\Registry\\User\\<their SID> missing and
-+ * every HKCU operation fails with OBJECT_NAME_NOT_FOUND.
-+ *
-+ * So per-uid SIDs and per-user hives are not independent changes: doing the
-+ * first without the second breaks HKCU for everyone.
-+ *
-+ * Hives are created on demand, when a process belonging to that user first
-+ * appears, and saved to user-<uid>.reg beside system.reg.
-+ */
-+static uid_t sg_loaded_uids[SG_MAX_USER_HIVES];
-+static unsigned int sg_loaded_uid_count;
-+
-+void sg_ensure_user_hive( uid_t uid )
-+{
-+    const struct sid *sid;
-+    struct unicode_str path;
-+    WCHAR *path_str;
-+    struct key *key;
-+    char *filename;
-+    unsigned int i;
-+
-+    if (!sg_system_prefix || !root_key) return;
-+
-+    /* Track what we have loaded explicitly rather than probing the registry.
-+     * Each load registers a save branch, and there is a hard limit on those --
-+     * getting the "already loaded" test wrong does not merely reload, it
-+     * trips an assertion in load_init_registry_from_file() once enough
-+     * processes have started. */
-+    for (i = 0; i < sg_loaded_uid_count; i++)
-+        if (sg_loaded_uids[i] == uid) return;
-+    if (sg_loaded_uid_count >= ARRAY_SIZE(sg_loaded_uids)) return;
-+
-+    sid = security_unix_uid_to_sid( uid );
-+    if (!(path_str = format_user_registry_path( sid, &path ))) return;
-+
-+    if ((key = open_key( root_key, &path, 0, 0 )))   /* already there */
-+    {
-+        release_object( key );
-+        free( path_str );
-+        sg_loaded_uids[sg_loaded_uid_count++] = uid;
-+        return;
-+    }
-+    clear_error();
-+
-+    /* the hive files live in the config dir, which is not where we are */
-+    if (fchdir( config_dir_fd ) == -1)
-+    {
-+        free( path_str );
-+        return;
-+    }
-+
-+    if (!(key = create_key_recursive( root_key, &path, current_time )))
-+    {
-+        free( path_str );
-+        return;
-+    }
-+
-+    /* load_init_registry_from_file() keeps the pointer for saving, so this
-+     * string has to outlive the call. */
-+    if (asprintf( &filename, "user-%u.reg", (unsigned int)uid ) != -1)
-+    {
-+        load_init_registry_from_file( filename, key );
-+        sg_loaded_uids[sg_loaded_uid_count++] = uid;
-+    }
-+
-+    release_object( key );
-+    free( path_str );
-+}
-+
- /* registry initialisation */
- void init_registry(void)
- {

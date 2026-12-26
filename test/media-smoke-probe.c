@@ -627,15 +627,23 @@ static void test_msacm32(void)
 
 static void test_misc(void)
 {
-    static const char *dlls[] = {"dmime.dll", "dinput.dll", "dinput8.dll", "dxdiagn.dll", "wmp.dll", "mciwave.dll",
-                                 "xinputuap.dll", "dpwsockx.dll", "wmphoto.dll", "mfmediaengine.dll", "mfmp4srcsnk.dll"};
+    /* DirectMusic (dmime) and DirectPlay (dpwsockx) are 32-bit only, as Windows x64 ships them (Wine 12
+     * builds them for i386 only: upstream a27291b95f, f5a25b0326) */
+    static const char *dlls[] = {"dinput.dll", "dinput8.dll", "dxdiagn.dll", "wmp.dll", "mciwave.dll",
+                                 "xinputuap.dll", "wmphoto.dll", "mfmediaengine.dll", "mfmp4srcsnk.dll",
+#ifndef _WIN64
+                                 "dmime.dll", "dpwsockx.dll",
+#endif
+                                };
     unsigned int i;
 
     for (i = 0; i < ARRAYSIZE(dlls); ++i)
         check(LoadLibraryA(dlls[i]) != NULL, "load %s", dlls[i]);
     check(GetProcAddress(GetModuleHandleA("xinputuap.dll"), "XInputGetAudioDeviceIds") != NULL, "XInputGetAudioDeviceIds export");
     check(GetProcAddress(GetModuleHandleA("mfmediaengine.dll"), "DllGetActivationFactory") != NULL, "mfmediaengine DllGetActivationFactory");
+#ifndef _WIN64
     check(GetProcAddress(GetModuleHandleA("dpwsockx.dll"), "SPInit") != NULL, "dpwsockx SPInit");
+#endif
     test_mcistr("open smoke.wav type waveaudio alias w", 0, NULL);
     test_mcistr("save w smoke-copy.wav wait", 0, NULL);
     test_mcistr("close w", 0, NULL);

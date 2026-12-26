@@ -11,8 +11,8 @@
 # line break after a comment. test/mxwriter-save-probe.js, for MSXML 3 and 6.
 #
 #   WINE=/opt/wine-sg/bin/wine test/mxwriter-save-gate.sh
-# Mutants: SG_MUTANT_MXWRITER_NO_STRING_OUTPUT, SG_MUTANT_MXWRITER_INDENT_TEXT
-# (mxwriter.c), SG_MUTANT_SAXREADER_VB_NULL (saxreader.c).
+# Mutants: SG_MUTANT_MXWRITER_NO_STRING_OUTPUT, SG_MUTANT_MXWRITER_COMMENT_BREAK (mxwriter.c);
+# on Wine 12 the element-text indent and the VB empty namespace are upstream. C twin: test/mxwriter-savec-gate.sh.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

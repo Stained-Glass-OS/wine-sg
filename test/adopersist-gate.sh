@@ -11,7 +11,8 @@
 #     (rs:update with rs:original, rs:insert, rs:delete) come back pending
 #   - a missing file and a file that is not XML are errors
 #   WINE=/opt/wine-sg/bin/wine test/adopersist-gate.sh
-# Mutant: SG_MUTANT_ADO_NO_PERSIST (recordset.c: Open does not read persisted recordsets).
+# Mutants: SG_MUTANT_ADO_NO_PERSIST (recordset.c: Open does not read persisted recordsets),
+# SG_MUTANT_ADO_PERSIST_NO_BATCH (recordset.c: the saved pending changes and deletions are not taken).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

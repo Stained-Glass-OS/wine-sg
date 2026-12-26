@@ -38,7 +38,9 @@ check(when && Math.abs(when.getTime() - new Date().getTime()) < 600000, "FolderI
 attempt(function () { item.ModifyDate = 36893.1278; /* 2001-01-02 03:04 as an OLE date */ });
 when = new Date(fso.GetFile(base + "\\sub\\a.txt").DateLastModified);
 check(when.getFullYear() == 2001 && when.getMonth() == 0 && when.getDate() == 2, "setting ModifyDate changes the file's time");
-check(attempt(function () { return item.ExtendedProperty("System.Size"); }) == 10, "ExtendedProperty(System.Size)");
+/* System.Size is a VT_UI8, which JScript (jscript.dll, and Wine 12's) has no number for: typeof "unknown";
+ * FolderItem.Size above checks the value */
+check(typeof attempt(function () { return item.ExtendedProperty("System.Size"); }) == "unknown", "ExtendedProperty(System.Size) is a 64-bit integer (VT_UI8)");
 check(attempt(function () { return sub.GetDetailsOf(null, 0); }) == "Name", "GetDetailsOf(null, 0): the column's name");
 check(lower(attempt(function () { return sub.GetDetailsOf(item, 0); })).indexOf("a") == 0, "GetDetailsOf(item, 0): its name");
 attempt(function () { item.Name = "b.txt"; });

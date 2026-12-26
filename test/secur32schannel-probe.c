@@ -192,7 +192,7 @@ int main(void)
             static const char prefix[] = "tls-server-end-point:";
             const char *p = (const char *)(bind.Bindings + 1);
             BOOL ok = CryptHashCertificate(0, CALG_SHA_256, 0, remote->pbCertEncoded, remote->cbCertEncoded, hash, &hlen);
-            check("binding is the prefix and the SHA-256 of the certificate (sha256RSA)",
+            check("binding is the prefix and the SHA-256 of the certificate (sha1RSA-signed: SHA-256, RFC 5929)",
                   ok && bind.Bindings->cbApplicationDataLength == sizeof(prefix) - 1 + 32 &&
                   !memcmp(p, prefix, sizeof(prefix) - 1) && !memcmp(p + sizeof(prefix) - 1, hash, 32));
             FreeContextBuffer(bind.Bindings);

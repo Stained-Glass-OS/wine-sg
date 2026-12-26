@@ -7,7 +7,8 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/adocoerce-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutant (dlls/msado15/recordset.c): SG_MUTANT_ADO_NO_COERCE.
+# Mutant (dlls/oledb32/convert.c on wine 12, where the client cursor stores the column type and the
+# conversion library converts): SG_MUTANT_ADO_NO_COERCE.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

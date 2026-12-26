@@ -6,10 +6,8 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/jpegexif-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants: SG_MUTANT_JPEG_APP1_ANY (windowscodecs/libjpeg.c, every APP1 counts as
-# Exif), SG_MUTANT_APP1_IFD_AT_8 (metadatahandler.c, ignores the IFD offset in
-# the TIFF header), SG_MUTANT_APP1_LITTLE_ONLY (metadatahandler.c, big-endian
-# Exif read as little-endian).
+# Mutant: SG_MUTANT_JPEG_NO_FILL (windowscodecs/libjpeg.c: fill bytes before a
+# marker end the search; the rest is upstream's on Wine 12).
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"

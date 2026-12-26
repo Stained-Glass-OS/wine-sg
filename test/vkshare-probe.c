@@ -566,7 +566,7 @@ int main(int argc, char **argv)
             D3DDDI_OPENALLOCATIONINFO2 alloc = { 0 };
             D3DKMT_ESCAPE e = { 0 };
             char runtime[64], driver[64], desc[24] = "texture description!";
-            NTSTATUS s0 = -1, s1 = -1, s2 = -1, s3 = -1;
+            NTSTATUS s0 = -1, s1 = -1, s2 = -1, s3 = -1, s4 = -1;
 
             adapter.hDc = GetDC(NULL);
             if (open_adapter && !(s0 = open_adapter(&adapter)))
@@ -584,7 +584,8 @@ int main(int argc, char **argv)
             o.NumAllocations = 1;
             o.pOpenAllocationInfo2 = &alloc;
             o.pPrivateRuntimeData = runtime;
-            o.PrivateRuntimeDataSize = sizeof(runtime);
+            /* the exact size the query gave (Wine's Windows-run d3dkmt test: one more is INVALID_PARAMETER) */
+            o.PrivateRuntimeDataSize = q.PrivateRuntimeDataSize;
             o.pTotalPrivateDriverDataBuffer = driver;
             o.TotalPrivateDriverDataBufferSize = sizeof(driver);
             if (open) s2 = open(&o);
@@ -593,12 +594,17 @@ int main(int argc, char **argv)
             e.PrivateDriverDataSize = sizeof(desc);
             e.hContext = o.hResource;
             if (escape) s3 = escape(&e);
+            /* the query gives the size, an open of the NT handle the data (as on Windows) */
             q.PrivateRuntimeDataSize = sizeof(runtime);
-            memset(runtime, 0, sizeof(runtime));
             if (query) query(&q);
-            check(!s0 && !s1 && !s2 && !s3 && q.PrivateRuntimeDataSize == sizeof(desc) && !memcmp(runtime, desc, sizeof(desc)),
-                  "the resource keeps the runtime data the escape gives it: %#lx %#lx %#lx %#lx size %u",
-                  s0, s1, s2, s3, q.PrivateRuntimeDataSize);
+            memset(runtime, 0, sizeof(runtime));
+            o.hResource = 0;
+            o.PrivateRuntimeDataSize = q.PrivateRuntimeDataSize;
+            o.TotalPrivateDriverDataBufferSize = sizeof(driver);
+            if (open && q.PrivateRuntimeDataSize == sizeof(desc)) s4 = open(&o);
+            check(!s0 && !s1 && !s2 && !s3 && !s4 && q.PrivateRuntimeDataSize == sizeof(desc) && !memcmp(runtime, desc, sizeof(desc)),
+                  "the resource keeps the runtime data the escape gives it: %#lx %#lx %#lx %#lx %#lx size %u",
+                  s0, s1, s2, s3, s4, q.PrivateRuntimeDataSize);
         }
 
         if (has_semaphores && (sem_x = make_semaphore(&a, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT)))

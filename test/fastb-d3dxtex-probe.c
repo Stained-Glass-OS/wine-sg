@@ -75,6 +75,13 @@ static int MAP_READ10(ID3D10Device *dev, ID3D10Resource *st, const BYTE **p, UIN
         *p = data; *rp = *dp = 0;
         return 1;
     }
+    else if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D10_MAPPED_TEXTURE2D m;
+        if (FAILED(ID3D10Texture2D_Map((ID3D10Texture2D *)st, 0, D3D10_MAP_READ, 0, &m))) return 0;
+        *p = m.pData; *rp = m.RowPitch; *dp = 0;
+        return 1;
+    }
     else
     {
         D3D10_MAPPED_TEXTURE3D m;
@@ -88,6 +95,7 @@ static void UNMAP10(ID3D10Device *dev, ID3D10Resource *st)
     D3D10_RESOURCE_DIMENSION dim;
     ID3D10Resource_GetType(st, &dim);
     if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE1D) ID3D10Texture1D_Unmap((ID3D10Texture1D *)st, 0);
+    else if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE2D) ID3D10Texture2D_Unmap((ID3D10Texture2D *)st, 0);
     else ID3D10Texture3D_Unmap((ID3D10Texture3D *)st, 0);
 }
 static int MAP_READ11(ID3D11Device *dev, ID3D11Resource *st, const BYTE **p, UINT *rp, UINT *dp)
@@ -135,6 +143,14 @@ static ID3D10Resource *make_tex10(ID3D10Device *dev, D3D10_RESOURCE_DIMENSION di
         ID3D10Texture3D *t;
         desc.Width = w; desc.Height = h; desc.Depth = d; desc.MipLevels = mips; desc.Format = fmt; desc.Usage = D3D10_USAGE_DEFAULT; desc.BindFlags = D3D10_BIND_SHADER_RESOURCE;
         hr = ID3D10Device_CreateTexture3D(dev, &desc, sub, &t);
+        if (SUCCEEDED(hr)) res = (ID3D10Resource *)t;
+    }
+    else if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D10_TEXTURE2D_DESC desc = {0};
+        ID3D10Texture2D *t;
+        desc.Width = w; desc.Height = h; desc.MipLevels = mips; desc.ArraySize = 1; desc.Format = fmt; desc.SampleDesc.Count = 1; desc.Usage = D3D10_USAGE_DEFAULT; desc.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+        hr = ID3D10Device_CreateTexture2D(dev, &desc, sub, &t);
         if (SUCCEEDED(hr)) res = (ID3D10Resource *)t;
     }
     for (i = 0; i < mips; ++i) free(zero[i]);
@@ -195,6 +211,13 @@ static int texel10(ID3D10Device *dev, ID3D10Resource *res, UINT mip, UINT x, UIN
         D3D10_TEXTURE3D_DESC desc = {0}; ID3D10Texture3D *t;
         desc.Width = lw; desc.Height = lh; desc.Depth = ld; desc.MipLevels = 1; desc.Format = fmt; desc.Usage = D3D10_USAGE_STAGING; desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
         if (FAILED(ID3D10Device_CreateTexture3D(dev, &desc, NULL, &t))) return 0;
+        st = (ID3D10Resource *)t;
+    }
+    else if (dim == D3D10_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D10_TEXTURE2D_DESC desc = {0}; ID3D10Texture2D *t;
+        desc.Width = lw; desc.Height = lh; desc.MipLevels = 1; desc.ArraySize = 1; desc.Format = fmt; desc.SampleDesc.Count = 1; desc.Usage = D3D10_USAGE_STAGING; desc.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+        if (FAILED(ID3D10Device_CreateTexture2D(dev, &desc, NULL, &t))) return 0;
         st = (ID3D10Resource *)t;
     }
     else return 0;
@@ -281,6 +304,7 @@ static void test_tex10(void)
     }
 
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Width = 4; li.MipLevels = 1; li.Format = 0;
     li.Format = (UINT)-1;
     r = NULL;
@@ -326,6 +350,7 @@ static void test_tex10(void)
     }
 
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Width = 2; li.Height = 2; li.Depth = 2; li.MipLevels = 1;
     r = NULL;
     hr = create(dev, dds, 148 + 256, &li, NULL, &r, NULL);
@@ -340,6 +365,7 @@ static void test_tex10(void)
     dds[148] = 0x00; dds[149] = 0xf8; dds[150] = 0; dds[151] = 0;           /* color0 = 565 red, color1 = 0, indices 0 */
     dds[156] = 0x1f; dds[157] = 0x00; dds[158] = 0; dds[159] = 0;           /* color0 = 565 blue */
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Format = 28;
     r = NULL;
     hr = create(dev, dds, 148 + 16, &li, NULL, &r, NULL);
@@ -349,6 +375,7 @@ static void test_tex10(void)
     if (r) ID3D10Resource_Release(r);
     /* the same volume kept as BC1 with a generated chain stays a compressed volume */
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     r = NULL;
     hr = create(dev, dds, 148 + 16, &li, NULL, &r, NULL);
     check(hr == S_OK && r && tex_desc10(r, &dim, &w, &h, &d, &mips, &fmt) && d == 2 && fmt == 71 && mips == 3, "10 BC1 volume load with a regenerated BC1 chain");
@@ -424,9 +451,11 @@ static void test_tex10(void)
         check(hr == S_OK && texel10(dev, r2, 0, 1, 1, 1, px) && px[0] == 37 && px[2] == 17, "10 3D RGBA to BGRA converts");
         /* a 1D destination for a 3D source is refused */
         if (r2) ID3D10Resource_Release(r2);
-        r2 = make_tex10(dev, D3D10_RESOURCE_DIMENSION_TEXTURE1D, 2, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, NULL);
-        memset(&tli, 0, sizeof(tli)); tli.NumMips = tli.NumElements = tli.Filter = tli.MipFilter = (UINT)-1;
-        check(r2 && FAILED(load_tex(CTX_ARG10 r, &tli, r2)), "10 mixing dimensions is refused");
+        /* a 2D destination for a 3D source takes the first slice (Windows: Wine's d3dx10 test_load_texture_from_texture 11) */
+        r2 = make_tex10(dev, D3D10_RESOURCE_DIMENSION_TEXTURE2D, 2, 2, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, NULL);
+        memset(&tli, 0, sizeof(tli)); tli.NumMips = tli.NumElements = tli.MipFilter = (UINT)-1;
+        tli.Filter = 1; /* D3DX_FILTER_NONE, as that test */
+        check(r2 && SUCCEEDED(load_tex(CTX_ARG10 r, &tli, r2)) && texel10(dev, r2, 0, 1, 1, 0, px) && px[0] == 13 && px[1] == 23, "10 3D into 2D loads the first slice");
     }
     else check(0, "10 make 3D textures for LoadTextureFromTexture");
     if (r) ID3D10Resource_Release(r);
@@ -469,6 +498,14 @@ static ID3D11Resource *make_tex11(ID3D11Device *dev, D3D11_RESOURCE_DIMENSION di
         ID3D11Texture3D *t;
         desc.Width = w; desc.Height = h; desc.Depth = d; desc.MipLevels = mips; desc.Format = fmt; desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
         hr = ID3D11Device_CreateTexture3D(dev, &desc, sub, &t);
+        if (SUCCEEDED(hr)) res = (ID3D11Resource *)t;
+    }
+    else if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D11_TEXTURE2D_DESC desc = {0};
+        ID3D11Texture2D *t;
+        desc.Width = w; desc.Height = h; desc.MipLevels = mips; desc.ArraySize = 1; desc.Format = fmt; desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_DEFAULT; desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        hr = ID3D11Device_CreateTexture2D(dev, &desc, sub, &t);
         if (SUCCEEDED(hr)) res = (ID3D11Resource *)t;
     }
     for (i = 0; i < mips; ++i) free(zero[i]);
@@ -529,6 +566,13 @@ static int texel11(ID3D11Device *dev, ID3D11Resource *res, UINT mip, UINT x, UIN
         D3D11_TEXTURE3D_DESC desc = {0}; ID3D11Texture3D *t;
         desc.Width = lw; desc.Height = lh; desc.Depth = ld; desc.MipLevels = 1; desc.Format = fmt; desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         if (FAILED(ID3D11Device_CreateTexture3D(dev, &desc, NULL, &t))) return 0;
+        st = (ID3D11Resource *)t;
+    }
+    else if (dim == D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+    {
+        D3D11_TEXTURE2D_DESC desc = {0}; ID3D11Texture2D *t;
+        desc.Width = lw; desc.Height = lh; desc.MipLevels = 1; desc.ArraySize = 1; desc.Format = fmt; desc.SampleDesc.Count = 1; desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (FAILED(ID3D11Device_CreateTexture2D(dev, &desc, NULL, &t))) return 0;
         st = (ID3D11Resource *)t;
     }
     else return 0;
@@ -615,6 +659,7 @@ static void test_tex11(void)
     }
 
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Width = 4; li.MipLevels = 1; li.Format = 0;
     li.Format = (UINT)-1;
     r = NULL;
@@ -660,6 +705,7 @@ static void test_tex11(void)
     }
 
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Width = 2; li.Height = 2; li.Depth = 2; li.MipLevels = 1;
     r = NULL;
     hr = create(dev, dds, 148 + 256, &li, NULL, &r, NULL);
@@ -674,6 +720,7 @@ static void test_tex11(void)
     dds[148] = 0x00; dds[149] = 0xf8; dds[150] = 0; dds[151] = 0;           /* color0 = 565 red, color1 = 0, indices 0 */
     dds[156] = 0x1f; dds[157] = 0x00; dds[158] = 0; dds[159] = 0;           /* color0 = 565 blue */
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     li.Format = 28;
     r = NULL;
     hr = create(dev, dds, 148 + 16, &li, NULL, &r, NULL);
@@ -683,6 +730,7 @@ static void test_tex11(void)
     if (r) ID3D11Resource_Release(r);
     /* the same volume kept as BC1 with a generated chain stays a compressed volume */
     memset(&li, 0xff, sizeof(li));
+    li.pSrcInfo = NULL; /* an output: D3DX fills it (upstream test_create_texture) */
     r = NULL;
     hr = create(dev, dds, 148 + 16, &li, NULL, &r, NULL);
     check(hr == S_OK && r && tex_desc11(r, &dim, &w, &h, &d, &mips, &fmt) && d == 2 && fmt == 71 && mips == 3, "11 BC1 volume load with a regenerated BC1 chain");
@@ -758,9 +806,11 @@ static void test_tex11(void)
         check(hr == S_OK && texel11(dev, r2, 0, 1, 1, 1, px) && px[0] == 37 && px[2] == 17, "11 3D RGBA to BGRA converts");
         /* a 1D destination for a 3D source is refused */
         if (r2) ID3D11Resource_Release(r2);
-        r2 = make_tex11(dev, D3D11_RESOURCE_DIMENSION_TEXTURE1D, 2, 1, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, NULL);
-        memset(&tli, 0, sizeof(tli)); tli.NumMips = tli.NumElements = tli.Filter = tli.MipFilter = (UINT)-1;
-        check(r2 && FAILED(load_tex(CTX_ARG11 r, &tli, r2)), "11 mixing dimensions is refused");
+        /* a 2D destination for a 3D source takes the first slice (Windows: Wine's d3dx10 test_load_texture_from_texture 11) */
+        r2 = make_tex11(dev, D3D11_RESOURCE_DIMENSION_TEXTURE2D, 2, 2, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, NULL);
+        memset(&tli, 0, sizeof(tli)); tli.NumMips = tli.NumElements = tli.MipFilter = (UINT)-1;
+        tli.Filter = 1; /* D3DX_FILTER_NONE, as that test */
+        check(r2 && SUCCEEDED(load_tex(CTX_ARG11 r, &tli, r2)) && texel11(dev, r2, 0, 1, 1, 0, px) && px[0] == 13 && px[1] == 23, "11 3D into 2D loads the first slice");
     }
     else check(0, "11 make 3D textures for LoadTextureFromTexture");
     if (r) ID3D11Resource_Release(r);

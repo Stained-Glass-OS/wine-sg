@@ -1,6 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # msado15 batch (patches/sg/3004): test/fastado.vbs drives ADODB recordsets and connections from cscript: Clone, CompareBookmarks, Collect, Fields enumeration and Delete, field sizes, DataMember, Errors.
+# Mutant (dlls/msado15/recordset.c): SG_MUTANT_ADO_FIELDS_ENUM (enumerating the fields yields none).
 #
 #   WINE=/opt/wine-sg/bin/wine test/fastado-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)

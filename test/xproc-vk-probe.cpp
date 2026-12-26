@@ -9,7 +9,7 @@
 // while the other process is making its surface (the gate widens that moment
 // with WINE_SG_FOREIGN_CLIENT_DELAY_MS).
 #include <windows.h>
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <cstdio>
 #include <cstdlib>
@@ -24,16 +24,24 @@ int main(int argc, char **argv)
         WNDCLASSA wc = {}; wc.lpfnWndProc = DefWindowProcA; wc.lpszClassName = "XprocHost";
         wc.hbrBackground = (HBRUSH)GetStockObject(WHITE_BRUSH);
         RegisterClassA(&wc);
-        HWND top = CreateWindowA("XprocHost", "xproc", WS_POPUP | WS_VISIBLE, 100, 100, 300, 300, 0, 0, 0, 0);
-        HWND child = CreateWindowA("XprocHost", "", WS_CHILD | WS_VISIBLE, 50, 50, 200, 200, top, 0, 0, 0);
+        /* "loses": as "race", but the window has a caption and loses it: its client area moves to 0,0 */
+        bool loses = argc > 2 && !strcmp(argv[2], "loses");
+        const DWORD plain = WS_POPUP | WS_VISIBLE, framed = WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU;
+        HWND top = CreateWindowA("XprocHost", "xproc", loses ? framed : plain, 100, 100, 300, 300, 0, 0, 0, 0);
+        /* "lone" and "still": a top-level with no child window (a dialog) */
+        bool lone = loses || argc > 2 && (!strcmp(argv[2], "lone") || !strcmp(argv[2], "still"));
+        HWND child = lone ? 0 : CreateWindowA("XprocHost", "", WS_CHILD | WS_VISIBLE, 50, 50, 200, 200, top, 0, 0, 0);
         char cmd[512];
         /* "host top": render into the top-level itself (Chromium draws there
          * when it has no DirectComposition); otherwise into its child */
-        bool race = argc > 2 && !strcmp(argv[2], "race");
-        bool frame = (argc > 2 && !strcmp(argv[2], "frame")) || race;
+        bool race = loses || argc > 2 && !strcmp(argv[2], "race");
+        /* "still": the other process presents for a second only, before the caption comes (its last
+         * frame must still move with the client area, as DWM shows it on Windows) */
+        bool still = argc > 2 && !strcmp(argv[2], "still");
+        bool frame = (argc > 2 && !strcmp(argv[2], "frame")) || race || still || lone;
         HANDLE making = CreateEventA(NULL, TRUE, FALSE, "XprocMakingSurface");
         HWND target = (argc > 2 && (strstr(argv[2], "top") || frame)) ? top : child;
-        snprintf(cmd, sizeof(cmd), "\"%s\" render %p%s", argv[0], (void *)target, frame ? " long" : "");
+        snprintf(cmd, sizeof(cmd), "\"%s\" render %p%s", argv[0], (void *)target, still ? " short" : frame ? " long" : "");
         STARTUPINFOA si = { sizeof(si) }; PROCESS_INFORMATION pi = {};
         if (argc > 2 && !strncmp(argv[2], "self", 4))   /* the control: the same process renders */
             pi.hProcess = CreateThread(NULL, 0, self_render, target, 0, NULL);
@@ -49,10 +57,11 @@ int main(int argc, char **argv)
             if (GetRValue(c) > 200 && GetGValue(c) < 60 && GetBValue(c) < 60) { red = true; break; }
             if (WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0) break;
         }
+        if (still) Sleep(2500);   /* the other process has presented its last frame */
         if (frame)
         {
             RECT wr; POINT o = { 0, 0 };
-            SetWindowLongA(top, GWL_STYLE, WS_POPUP | WS_VISIBLE | WS_CAPTION | WS_SYSMENU);
+            SetWindowLongA(top, GWL_STYLE, loses ? plain : framed);
             SetWindowPos(top, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
             GetWindowRect(top, &wr); ClientToScreen(top, &o);
             printf("frame red=%d offset=%ld,%ld\n", red, o.x - wr.left, o.y - wr.top); fflush(stdout);
@@ -60,6 +69,18 @@ int main(int argc, char **argv)
             {
                 MSG msg;
                 while (PeekMessageA(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageA(&msg);
+            }
+            /* where the other process's frame is drawn now: in the client area, not over the caption
+             * (on an X server that shows Vulkan surfaces: 0 0 when nothing red is seen at all) */
+            {
+                HDC dc = GetDC(NULL);
+                COLORREF in = GetPixel(dc, o.x + 20, o.y + 4), cap = GetPixel(dc, o.x + 20, wr.top + (o.y - wr.top) / 2);
+                ReleaseDC(NULL, dc);
+                #define IS_RED(x) (GetRValue(x) > 200 && GetGValue(x) < 60 && GetBValue(x) < 60)
+                #define IS_GREEN(x) (GetGValue(x) > 200 && GetRValue(x) < 60 && GetBValue(x) < 60)
+                /* client=1: the frame's top (its green band) is at the client area's top;
+                 * caption=1: the frame is drawn over the caption */
+                printf("drawn client=%d caption=%d\n", IS_GREEN(in) ? 1 : 0, IS_RED(cap) || IS_GREEN(cap) ? 1 : 0); fflush(stdout);
             }
             TerminateProcess(pi.hProcess, 0);
             return 0;
@@ -70,7 +91,7 @@ int main(int argc, char **argv)
         return red ? 0 : 1;
     }
     if (argc > 2 && !strcmp(argv[1], "render"))
-        return render((HWND)(ULONG_PTR)strtoull(argv[2], NULL, 16), argc > 3 && !strcmp(argv[3], "long") ? 200 : 60);
+        return render((HWND)(ULONG_PTR)strtoull(argv[2], NULL, 16), argc > 3 && !strcmp(argv[3], "long") ? 200 : argc > 3 && !strcmp(argv[3], "short") ? 20 : 60);
     return 4;
 }
 
@@ -94,7 +115,18 @@ static int render(HWND child, int frames)
         ID3D11Texture2D *bb; ID3D11RenderTargetView *rtv;
         sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&bb); dev->CreateRenderTargetView(bb, nullptr, &rtv);
         const float red[4] = { 1, 0, 0, 1 };
-        for (int i = 0; i < frames; i++) { ctx->OMSetRenderTargets(1, &rtv, nullptr); ctx->ClearRenderTargetView(rtv, red); sc->Present(1, 0); Sleep(50); }
+        /* a green band over the top 12 rows: where the frame's top is drawn shows whether it moved */
+        const float green[4] = { 0, 1, 0, 1 };
+        D3D11_RECT band = { 0, 0, (LONG)d.Width, 12 };
+        ID3D11DeviceContext1 *ctx1 = nullptr;
+        ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&ctx1);
+        for (int i = 0; i < frames; i++)
+        {
+            ctx->OMSetRenderTargets(1, &rtv, nullptr); ctx->ClearRenderTargetView(rtv, red);
+            if (ctx1) ctx1->ClearView(rtv, green, &band, 1);
+            sc->Present(1, 0); Sleep(50);
+        }
+        if (frames == 20) Sleep(15000);   /* "short": stays, without presenting, until the host ends it */
         return 0;
     }
 }

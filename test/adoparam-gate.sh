@@ -43,7 +43,8 @@ expect() {   # expect KEY VALUE WHAT
     else fail "$3: wanted '$1=$2', got: $(printf '%s' "$out" | tr '\n' ' ')"; fi
 }
 expect select_err 0 "a SELECT with an integer parameter runs"
-expect select "Bob|1" "and gives the row it selects"
+# Command.Execute gives a forward-only, read-only (server) recordset: its RecordCount is -1, as on Windows
+expect select "Bob|-1" "and gives the row it selects (a forward-only recordset: RecordCount -1)"
 expect reexecute 2 "the command runs again with the parameter's new value"
 expect insert_err "0 affected=1" "an INSERT with the values given to Execute (a quote and a NULL among them)"
 expect update_err "0 affected=1" "an UPDATE with a string parameter finds the row"

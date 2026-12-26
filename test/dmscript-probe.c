@@ -6,6 +6,7 @@
  *
  *   dmscript-probe.exe */
 #define COBJMACROS
+#include <stddef.h>
 #include <windows.h>
 #include <initguid.h>
 #include <dmusici.h>
@@ -368,6 +369,7 @@ static void test_script_object(void)
         EXPECT_HR(SC_EnumVariable(script, 3, name), S_FALSE);
     }
     IDirectMusicScript_Release(script);
+    IDirectMusicPerformance_CloseDown(perf);   /* frees its DirectSound device (Release alone does not) */
     IDirectMusicPerformance_Release(perf);
 }
 
@@ -601,6 +603,7 @@ static void test_script_track(void)
 
     IDirectMusicTrack8_Release(track);
     IDirectMusicScript_Release(script);
+    IDirectMusicPerformance_CloseDown(perf);
     IDirectMusicPerformance_Release(perf);
 }
 

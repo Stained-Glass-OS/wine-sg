@@ -99,7 +99,10 @@ int main(void)
     {
         WCHAR xdg[MAX_PATH] = L"";
 
-        GetEnvironmentVariableW(L"XDG_DATA_HOME", xdg, MAX_PATH);
+        /* Wine 12 keeps the Unix XDG_* variables as WINE_HOST_XDG_* in the Windows environment (upstream: they
+         * are Unix-side settings, as HOME and TMPDIR); 10.0 had XDG_DATA_HOME itself */
+        if (!GetEnvironmentVariableW(L"XDG_DATA_HOME", xdg, MAX_PATH))
+            GetEnvironmentVariableW(L"WINE_HOST_XDG_DATA_HOME", xdg, MAX_PATH);
         printf("trash under: %ls\n", xdg);
         if (wcsncmp(xdg, L"\\??\\unix/var/tmp/", 19) && wcsncmp(xdg, L"/var/tmp/", 9))
         {

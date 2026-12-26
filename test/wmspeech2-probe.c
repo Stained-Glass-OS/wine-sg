@@ -531,8 +531,12 @@ done:
     IActivationFactory_Release(f);
 }
 
-/* a stand-in IVoiceInformation: only its identity and reference count matter */
-static struct handler fake_voice = { handler_vtbl, 1, 0 };
+/* an object's reference count (AddRef + Release) */
+static long voice_refs(void *v)
+{
+    ((IUnknown *)v)->lpVtbl->AddRef((IUnknown *)v);
+    return (long)((IUnknown *)v)->lpVtbl->Release((IUnknown *)v);
+}
 
 static void test_synthesizer(void)
 {
@@ -542,7 +546,7 @@ static void test_synthesizer(void)
     IActivationFactory *f = get_factory(L"Windows.Media.SpeechSynthesis.SpeechSynthesizer");
     IInspectable *obj = NULL;
     void *synth = NULL, *synth2 = NULL, *closable = NULL, *opt = NULL, *opt_b = NULL, *opt2 = NULL, *opt3 = NULL, *statics = NULL;
-    void *voice = (void *)0x1, *op = NULL;
+    void *voice = (void *)0x1, *op = NULL, *chosen = NULL;
     HSTRING text = hs(L"hi");
     BOOLEAN b = 2;
     int e = -1;
@@ -620,22 +624,36 @@ static void test_synthesizer(void)
         UREL(opt);
     }
 
-    /* voices: there is none installed */
-    voice = (void *)0x1;
-    hr = (HRESULT)VC(synth, 9, &voice);
-    CHECKF(hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) && !voice, "Voice with no voice chosen or installed (%#lx %p)", hr, voice);
-    hr = (HRESULT)VC(synth, 8, NULL);
-    CHECKF(hr == E_INVALIDARG, "put_Voice(NULL) is E_INVALIDARG (%#lx)", hr);
-    hr = (HRESULT)VC(synth, 8, &fake_voice);
-    CHECKF(hr == S_OK && fake_voice.ref == 2, "put_Voice keeps a reference (%#lx, ref %ld)", hr, fake_voice.ref);
+    /* voices (Wine's Windows-run windows.media.speech test test_SpeechSynthesizer): a new synthesizer has a voice
+       (the default; with no SAPI voice installed Wine's placeholder, as Windows always has one); put_Voice of an
+       installed voice keeps a reference and get_Voice returns it */
+    IActivationFactory_QueryInterface(f, &IID_IInstalledVoicesStatic, &statics);
     voice = NULL;
     hr = (HRESULT)VC(synth, 9, &voice);
-    CHECKF(hr == S_OK && voice == &fake_voice && fake_voice.ref == 3, "get_Voice returns the voice that was set (%#lx %p ref %ld)", hr, voice, fake_voice.ref);
-    if (voice) h_release(voice);
-    IActivationFactory_QueryInterface(f, &IID_IInstalledVoicesStatic, &statics);
-    voice = (void *)0x1;
+    CHECKF(hr == S_OK && voice, "a new synthesizer has a voice (%#lx %p)", hr, voice);
+    if (voice) UREL(voice);
+    hr = (HRESULT)VC(synth, 8, NULL);
+    CHECKF(hr == E_INVALIDARG, "put_Voice(NULL) is E_INVALIDARG (%#lx)", hr);
+    chosen = NULL;
+    {
+        void *all = NULL;
+        hr = (HRESULT)VC(statics, 6, &all);
+        if (hr == S_OK && all) { VC(all, 6, 0, &chosen); UREL(all); }
+    }
+    CHECKF(chosen != NULL, "AllVoices has a voice (%#lx)", hr);
+    if (chosen)
+    {
+        hr = (HRESULT)VC(synth, 8, chosen);
+        CHECKF(hr == S_OK && voice_refs(chosen) == 2, "put_Voice keeps a reference (%#lx, ref %ld)", hr, voice_refs(chosen));
+        voice = NULL;
+        hr = (HRESULT)VC(synth, 9, &voice);
+        CHECKF(hr == S_OK && voice == chosen, "get_Voice returns the voice that was set (%#lx %p)", hr, voice);
+        if (voice) UREL(voice);
+    }
+    voice = NULL;
     hr = (HRESULT)VC(statics, 7, &voice);
-    CHECKF(hr == HRESULT_FROM_WIN32(ERROR_NOT_FOUND) && !voice, "DefaultVoice with no voice installed (%#lx %p)", hr, voice);
+    CHECKF(hr == S_OK && voice, "DefaultVoice (%#lx %p)", hr, voice);
+    if (voice) UREL(voice);
     UREL(statics);
 
     /* Close */
@@ -649,10 +667,11 @@ static void test_synthesizer(void)
     opt = (void *)0x1;
     hr = (HRESULT)VC(synth2, 6, &opt);
     CHECKF(hr == RO_E_CLOSED && !opt, "Options after Close is RO_E_CLOSED (%#lx %p)", hr, opt);
-    CHECKF(fake_voice.ref == 2, "the chosen voice is still held until the synthesizer is freed (ref %ld)", fake_voice.ref);
+    CHECKF(!chosen || voice_refs(chosen) == 2, "the chosen voice is still held until the synthesizer is freed (ref %ld)", chosen ? voice_refs(chosen) : 0);
 
     UREL(synth); UREL(synth2); UREL(closable);
-    CHECKF(fake_voice.ref == 1, "freeing the synthesizer releases the chosen voice (ref %ld)", fake_voice.ref);
+    CHECKF(!chosen || voice_refs(chosen) == 1, "freeing the synthesizer releases the chosen voice (ref %ld)", chosen ? voice_refs(chosen) : 0);
+    if (chosen) UREL(chosen);
     IActivationFactory_Release(f);
     WindowsDeleteString(text);
 }

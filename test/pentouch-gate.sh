@@ -20,6 +20,7 @@
 #   SG_COMPOSITOR_SRC=<sg-compositor checkout> (default: beside this repo)
 #
 # Mutants (each must fail it): SG_MUTANT_NO_PEN_POINTER (winex11 mouse.c),
+# SG_MUTANT_MAPPING_ON_THREAD_DISPLAY, SG_MUTANT_PEN_RAW_WHILE_FOCUSED (winex11 mouse.c),
 # SG_MUTANT_NO_POINTER_INFO (win32u message.c), SG_MUTANT_NO_PEN_QUEUE
 # (server queue.c), SG_MUTANT_NO_GESTURE (win32u input.c, since 1150).
 set -u
@@ -121,6 +122,16 @@ finish
 grep '^pointer update' "$L" | grep -q 'type=3 ok=1 pressure=717 tiltx=20 tilty=-10 ' \
     && pass "a full-screen program gets the pen's pressure and tilt too" \
     || fail "full screen: $(grep -c '^pointer' "$L") pointer messages, $(grep -o 'pressure=[0-9]*' "$L" | sort -u | tr '\n' ' ')"
+# one pointer message per pen event (the stroke: to the pen leaving range): a window's
+# pen events come once (a full-screen
+# program's -- the clipping's raw events -- are the reference). Wine 12 took the
+# root window's raw events for its focused thread: the pens' raw events selected
+# with them made every pen message twice (wine-sg 1000).
+stroke_msgs() { awk '/^pointer/ { n++ } /^pointer leave/ { exit } END { print n + 0 }' "$1"; }
+nw=$(stroke_msgs "$T/windowed.log"); nf=$(stroke_msgs "$L")
+# (a message more or less is timing: the full-screen program's enter; twice is twice)
+[ "$nw" -gt 0 ] && [ $((nw * 2)) -lt $((nf * 3)) ] && pass "one pointer message per pen event (windowed $nw, full screen $nf)" \
+    || fail "the pen's events came twice: windowed $nw pointer messages, full screen $nf"
 
 # --- 1001: one finger clicks, two scroll, a pinch zooms ---
 start

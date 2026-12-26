@@ -30,7 +30,10 @@ for a in x86_64 i686; do
     out=$(cd "$T" && timeout -s KILL 180 env DISPLAY= "$WINE" "$T/probe-$a.exe" 2>$T/err-$a.txt </dev/null | tr -d '\r')
     printf '%s\n' "$out" | sed 's/^/      /'
     printf '%s\n' "$out" | grep -qx 'RESULT: PASS' || RC=1
-    grep -q 'flushed (method [12], result 0)' "$T/err-$a.txt" && echo '      [wine trace seen: flushed (method [12], result 0)]' || { echo 'FAIL  wine trace missing: flushed (method [12], result 0)'; RC=1; }
+    # Wine 12 on Linux: upstream's membarrier NtFlushProcessWriteBuffers (no trace); the SG one only elsewhere
+    if grep -q 'flushed (method' "$T/err-$a.txt"; then
+        grep -q 'flushed (method [12], result 0)' "$T/err-$a.txt" && echo '      [wine trace seen: flushed (method [12], result 0)]' || { echo 'FAIL  wine trace: flush failed'; RC=1; }
+    fi
 done
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

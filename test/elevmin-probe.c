@@ -1,7 +1,8 @@
 /* elevmin-gate.sh's elevated program (0500): a window on the Wine desktop
  * WinSta0\sg-elevated-3, where sg-elevated-run puts an elevated program's.
  * Prints "xwin=<id>", the X window the taskbar names it by (its own if
- * the driver gave it none), and stays for a minute. */
+ * the driver gave it none), then "front" and "minimized" as it gets so, and
+ * stays for a minute. */
 #include <windows.h>
 #include <stdio.h>
 
@@ -22,6 +23,12 @@ int wmain(void)
     printf("xwin=%Iu\n", xwin);
     fflush(stdout);
     for (end = GetTickCount() + 60000; GetTickCount() < end; Sleep(50))
+    {
+        static BOOL front, small;
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+        if (IsIconic(hwnd) != small && (small = !small)) printf("minimized\n");
+        if ((GetForegroundWindow() == hwnd) != front && (front = !front)) printf("front\n");
+        fflush(stdout);
+    }
     return 0;
 }

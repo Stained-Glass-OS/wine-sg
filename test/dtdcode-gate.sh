@@ -5,8 +5,9 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/dtdcode-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (dlls/msxml3/domdoc.c): SG_MUTANT_DTD_CODE (the generic invalid
-# code), DTD_REFINE (content errors are never empty / illegal text).
+# Valid documents too: mixed content, comments between elements, name tokens.
+# Mutants (dlls/msxml3/saxreader.c): SG_MUTANT_DTD_MIXED_PARENT,
+# SG_MUTANT_DTD_COMMENT_TEXT, SG_MUTANT_DTD_ANY_NMTOKEN.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

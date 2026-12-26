@@ -1,6 +1,7 @@
 ' msado15 batch (patches/sg/2043), run by test/adorecords-gate.sh: an in-memory ADODB.Recordset
 ' driven the way a script does: position, Move, Find, Sort, GetRows, GetString, Delete, paging,
 ' Source, Status, Update with fields.
+' Upstream Wine 12 keeps the rows in its client cursor (dlls/msado15/client_cursor.c).
 Option Explicit
 Dim failures, rs, v, s, n
 failures = 0
@@ -158,8 +159,15 @@ rs.MoveLast
 Check rs.AbsolutePage = 2, "the last row is on page 2"
 rs.AbsolutePage = 2
 Check rs.Fields("id").Value = 4, "page 2 starts at the fourth row"
-rs.Source = "SELECT 1"
-Check rs.Source = "SELECT 1", "Source is kept"
+Dim closed
+Set closed = CreateObject("ADODB.Recordset")
+closed.Source = "SELECT 1"
+Check closed.Source = "SELECT 1", "Source of a closed recordset is kept"
+On Error Resume Next
+Err.Clear
+rs.Source = "SELECT 2"
+Check Err.Number <> 0, "Source of an open recordset is read-only"
+On Error GoTo 0
 
 ' Update with a field, Status of a new row
 rs.MoveFirst
@@ -180,18 +188,47 @@ Check rs.Fields("id").Value = 2, "the next row is first now"
 rs.Delete 3
 Check rs.RecordCount = 0, "Delete all"
 
-Dim ro
-Set ro = CreateObject("ADODB.Recordset")
-ro.Fields.Append "id", 3
-ro.Open
 On Error Resume Next
-ro.AddNew
-ro.Fields("id").Value = 1
-ro.Update
 Err.Clear
-ro.Delete 1
-Check Err.Number <> 0, "Delete in a read-only recordset is an error"
+rs.Delete 1
+Check Err.Number <> 0, "Delete with no current row is an error"
 On Error GoTo 0
+
+' a deleted row is gone from the middle too, and Sort keeps working after deletes
+Add 1, "one", 1
+Add 2, "two", 2
+Add 3, "three", 3
+rs.AbsolutePosition = 2
+rs.Delete 1
+rs.MoveNext
+Check rs.Fields("id").Value = 3, "the row after a deleted one is next"
+rs.Sort = "id DESC"
+rs.MoveFirst
+s = ""
+Do While Not rs.EOF
+    s = s & rs.Fields("id").Value & ","
+    rs.MoveNext
+Loop
+Check s = "3,1,", "sorted after a delete"
+rs.Sort = ""
+rs.MoveFirst
+Check rs.Fields("id").Value = 1 And rs.RecordCount = 2, "no sort is the order the rows came in"
+
+' a Variant field given a script variable (by reference) keeps the value, not the reference
+Dim vr, holder
+Set vr = CreateObject("ADODB.Recordset")
+vr.Fields.Append "v", 12
+vr.LockType = 3
+vr.Open
+vr.AddNew
+Sub PutVar(x)
+    vr.Fields("v").Value = x
+End Sub
+holder = "kept"
+PutVar holder
+holder = "changed"
+vr.Update
+Check vr.Fields("v").Value = "kept", "a value given by a variable is stored itself"
 
 WScript.Echo failures & " checks failed"
 If failures = 0 Then WScript.Echo "RESULT: PASS" Else WScript.Echo "RESULT: FAIL"

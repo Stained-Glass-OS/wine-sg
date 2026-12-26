@@ -41,7 +41,7 @@ int main(void)
     if (!rfind) { printf("RESULT: FAIL\n"); return 1; }
     BluetoothFindRadioClose(rfind);
 
-    CHECK(!BluetoothFindFirstDevice(&bad, &info) && GetLastError() == ERROR_INVALID_PARAMETER, "bad params");
+    CHECK(!BluetoothFindFirstDevice(&bad, &info) && GetLastError() == ERROR_REVISION_MISMATCH, "bad params size");
     CHECK(!BluetoothFindFirstDevice(NULL, &info) && GetLastError() == ERROR_INVALID_PARAMETER, "null params");
 
     CHECK(count_devices(TRUE, TRUE, TRUE, TRUE, &first) == 2, "all devices");
@@ -66,16 +66,16 @@ int main(void)
 
     addr.ullLong = 0xAABBCCDDEE01ull;
     memset(&headset, 0, sizeof(headset)); headset.dwSize = sizeof(headset); headset.Address = addr;
-    ret = BluetoothGetDeviceInfo(NULL, &headset);
+    ret = BluetoothGetDeviceInfo(radio, &headset);
     CHECK(ret == ERROR_SUCCESS && !wcscmp(headset.szName, L"Fake Headset") && headset.fConnected, "get info %lu %ls", ret, headset.szName);
     ret = BluetoothGetDeviceInfo(radio, &headset);
     CHECK(ret == ERROR_SUCCESS, "get info with radio %lu", ret);
     info.dwSize = sizeof(info); info.Address.ullLong = 0x010203040506ull;
-    ret = BluetoothGetDeviceInfo(NULL, &info);
+    ret = BluetoothGetDeviceInfo(radio, &info);
     CHECK(ret == ERROR_NOT_FOUND, "unknown address %lu", ret);
     info.dwSize = 3;
-    ret = BluetoothGetDeviceInfo(NULL, &info);
-    CHECK(ret == ERROR_INVALID_PARAMETER, "bad size %lu", ret);
+    ret = BluetoothGetDeviceInfo(radio, &info);
+    CHECK(ret == ERROR_REVISION_MISMATCH, "bad size %lu", ret);
 
     n = 8;
     ret = BluetoothEnumerateInstalledServices(NULL, &headset, &n, guids);
@@ -100,16 +100,19 @@ int main(void)
     ret = BluetoothUpdateDeviceRecord(&headset);
     CHECK(ret == ERROR_SUCCESS, "update %lu", ret);
     memset(&info, 0, sizeof(info)); info.dwSize = sizeof(info); info.Address = addr;
-    ret = BluetoothGetDeviceInfo(NULL, &info);
+    ret = BluetoothGetDeviceInfo(radio, &info);
     CHECK(ret == ERROR_SUCCESS && !wcscmp(info.szName, L"Renamed Headset"), "renamed %lu %ls", ret, info.szName);
 
     CHECK(BluetoothEnableDiscovery(radio, TRUE), "enable discovery %lu", GetLastError());
     CHECK(BluetoothEnableDiscovery(NULL, FALSE), "disable discovery %lu", GetLastError());
 
-    addr.ullLong = 0x112233445566ull;
+    /* removing a device removes its pairing (authentication): only remembered (paired) devices can be removed */
+    addr.ullLong = 0xAABBCCDDEE01ull;
     ret = BluetoothRemoveDevice(&addr);
     CHECK(ret == ERROR_SUCCESS, "remove %lu", ret);
-    CHECK(count_devices(FALSE, FALSE, TRUE, FALSE, NULL) == 0, "removed device is gone");
+    for (i = 0; i < 50 && count_devices(TRUE, FALSE, FALSE, FALSE, NULL); i++) Sleep(100);
+    CHECK(count_devices(TRUE, FALSE, FALSE, FALSE, NULL) == 0, "removed device is gone");
+    CHECK(count_devices(FALSE, FALSE, TRUE, FALSE, NULL) == 1, "the unpaired device stays");
     ret = BluetoothRemoveDevice(&addr);
     CHECK(ret == ERROR_NOT_FOUND, "remove again %lu", ret);
     ret = BluetoothRemoveDevice(NULL);
@@ -127,7 +130,6 @@ int main(void)
         }
     }
     CloseHandle(radio);
-    for (i = 0; i < 0; i++) ;
     printf(failed ? "RESULT: FAIL\n" : "RESULT: PASS\n");
     return failed;
 }

@@ -411,8 +411,10 @@ static void test_multimedia(void)
     CHECK(FAILED(hr) && hr != E_NOTIMPL, "OpenMoniker on a missing file gives %#lx", (unsigned long)hr);
     IMoniker_Release(moniker);
 
-    CHECK_HR(IAMMultiMediaStream_Render(mm, AMMSF_NOCLOCK), E_UNEXPECTED);
-    CHECK_HR(IAMMultiMediaStream_Render(mm, 0), E_UNEXPECTED);
+    /* Wine 12 (2992/2993): Render of a read stream is upstream's: VFW_E_CANNOT_CONNECT, as Windows
+     * (amstream's tests, test_render) */
+    CHECK_HR(IAMMultiMediaStream_Render(mm, AMMSF_NOCLOCK), (HRESULT)0x80040217 /* VFW_E_CANNOT_CONNECT */);
+    CHECK_HR(IAMMultiMediaStream_Render(mm, 0), (HRESULT)0x80040217 /* VFW_E_CANNOT_CONNECT */);
     IAMMultiMediaStream_Release(mm);
 }
 

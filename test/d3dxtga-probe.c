@@ -1,4 +1,4 @@
-/* d3dx9_36 (patches/sg/2641): D3DXSaveSurfaceToFileInMemory writes TGA and PPM files (the Wine tests
+/* d3dx9_36 (patches/sg/2641): D3DXSaveSurfaceToFileInMemory writes TGA and PPM files; PPM files are read back (the Wine tests
  * record that native accepts both); the pixels read back or parsed are the surface's. */
 #define COBJMACROS
 #include <windows.h>
@@ -104,6 +104,42 @@ int main(void)
         }
         IDirect3DSurface9_UnlockRect(surf);
         check(!bad, "PPM pixels are the rectangle's (%d differ)", bad);
+
+        /* native reads PPM files back, as X8R8G8B8 (Wine's d3dx9 surface test, test_save_surface_iffs) */
+        hr = D3DXGetImageInfoFromFileInMemory(p, ID3DXBuffer_GetBufferSize(buf), &info);
+        check(hr == D3D_OK && info.Width == 3 && info.Height == 2 && info.ImageFileFormat == D3DXIFF_PPM
+                && info.Format == D3DFMT_X8R8G8B8, "PPM info %ux%u iff %d fmt %d (%#lx)",
+                info.Width, info.Height, info.ImageFileFormat, info.Format, hr);
+        if (SUCCEEDED(IDirect3DDevice9_CreateOffscreenPlainSurface(device, 3, 2, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, &back, NULL)))
+        {
+            D3DLOCKED_RECT blr;
+
+            hr = D3DXLoadSurfaceFromFileInMemory(back, NULL, NULL, p, ID3DXBuffer_GetBufferSize(buf), NULL, D3DX_FILTER_NONE, 0, NULL);
+            check(hr == D3D_OK, "PPM loaded (%#lx)", hr);
+            bad = 0;
+            IDirect3DSurface9_LockRect(surf, &lr, NULL, D3DLOCK_READONLY);
+            IDirect3DSurface9_LockRect(back, &blr, NULL, D3DLOCK_READONLY);
+            for (y = 0; y < 2; y++) for (x = 0; x < 3; x++)
+            {
+                DWORD c = *(DWORD *)((BYTE *)lr.pBits + (y + 1) * lr.Pitch + (x + 1) * 4);
+                DWORD d = *(DWORD *)((BYTE *)blr.pBits + y * blr.Pitch + x * 4);
+                if (d != (0xff000000 | (c & 0xffffff))) bad++;
+            }
+            IDirect3DSurface9_UnlockRect(back);
+            IDirect3DSurface9_UnlockRect(surf);
+            check(!bad, "PPM pixels come back, opaque (%d differ)", bad);
+
+            {
+                static const char plain[] = "P3\n# a comment\n2 1\n255\n255 0 0\n0 128 7\n";
+                hr = D3DXLoadSurfaceFromFileInMemory(back, NULL, NULL, plain, sizeof(plain) - 1, NULL, D3DX_FILTER_NONE, 0, NULL);
+                check(hr == D3D_OK, "plain P3 PPM loaded (%#lx)", hr);
+                IDirect3DSurface9_LockRect(back, &blr, NULL, D3DLOCK_READONLY);
+                check(*(DWORD *)blr.pBits == 0xffff0000 && ((DWORD *)blr.pBits)[1] == 0xff008007,
+                        "plain P3 pixels %08lx %08lx", ((DWORD *)blr.pBits)[0], ((DWORD *)blr.pBits)[1]);
+                IDirect3DSurface9_UnlockRect(back);
+            }
+            IDirect3DSurface9_Release(back);
+        }
         ID3DXBuffer_Release(buf);
     }
     IDirect3DSurface9_Release(surf);

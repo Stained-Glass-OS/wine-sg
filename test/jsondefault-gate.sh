@@ -4,7 +4,7 @@
 # value or the default), and JsonObject's and JsonArray's statics (Parse, TryParse). PowerToys' runner (C++/WinRT, GetNamedBoolean(name, default)) stopped
 # at its start: E_NOINTERFACE -> std::terminate (Store, PowerToys 0.102 machine setup, 2026-11-09).
 #   WINE=/opt/wine-sg/bin/wine test/jsondefault-gate.sh
-# Mutants: SG_MUTANT_JSON_NO_DEFAULTS (json_value.c), SG_MUTANT_JSON_NO_PARSE_STATICS (json_object.c).
+# Mutants: SG_MUTANT_JSON_NO_DEFAULTS (json_object.c), SG_MUTANT_JSON_NO_PARSE_STATICS (json_object.c, json_array.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

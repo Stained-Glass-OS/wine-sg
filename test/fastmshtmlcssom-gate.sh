@@ -1,7 +1,10 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # mshtml MSH-CSSOM (DECISIONS-2): performance/timing/navigation toJSON objects (script Objects).
-# Mutants: SG_MUTANT_CSSOM_JSON, _JSONNAV
+# Wine 12: toJSON is upstream's (dispex_builtin_props_to_json; Windows-tested in mshtml tests/es5.js
+# "perf toJSON"); patches/sg/3289's own toJSON objects were dropped, and with them the mutants
+# SG_MUTANT_CSSOM_JSON, _JSONNAV (retired). The checks stay as regression tests; the keys of
+# performance.toJSON() come in IHTMLPerformance's order (navigation, timing).
 #
 #   WINE=/opt/wine-sg/bin/wine test/fastmshtmlcssom-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)

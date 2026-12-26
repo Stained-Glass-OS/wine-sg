@@ -7,7 +7,11 @@
 # real ICU (libicu 76) answers for the same calls; programs that look for the whole ICU (.NET looks for icu.dll,
 # then icuuc.dll with icuin.dll) still find it incomplete and keep using the system's NLS, as before.
 # The probe runs 64-bit and 32-bit (wow64).
-#   WINE=/opt/wine-sg/bin/wine test/icuconv-gate.sh   (mutants SG_MUTANT_ICU_NO_PENDING, SG_MUTANT_ICU_NO_CALLBACK)
+# Wine 12: 6084 dropped; upstream's icuuc.dll forwards to its bundled ICU 72 (as Windows' is ICU). Checked
+# against the host's libicu 76 (2026-12-22): ucnv_open("cp1252") is named ibm-5348_P100-1997, and opening
+# "windows-1252" or "Shift_JIS" sets U_AMBIGUOUS_ALIAS_WARNING (-122); 10.0's own converters said
+# windows-1252 / 0, which this gate wrongly required. No mutants left (upstream code).
+#   WINE=/opt/wine-sg/bin/wine test/icuconv-gate.sh
 set -u
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
 WINESERVER="${WINESERVER:-$(dirname "$WINE")/wineserver}"
@@ -38,16 +42,16 @@ for arch in x86_64 i686; do
     expect loaded 1 "icuuc.dll loads by name"
     expect system32 1 "from system32"
     expect exports 1 "with the converter functions Qt 6 imports"
-    expect name_cp1252 windows-1252 "cp1252 is an alias of windows-1252"
+    expect name_cp1252 ibm-5348_P100-1997 "cp1252 opens ICU's Windows-1252 table (ibm-5348_P100-1997, as real ICU names it)"
     expect max_cp1252 1 "a single-byte converter: 1 byte a character at most"
     expect max_utf8 3 "UTF-8: 3 bytes a UTF-16 unit at most (ICU's figure)"
     expect missing "1 err 4" "an unknown charset: no converter, U_FILE_ACCESS_ERROR"
     expect available 1 "the list of converters starts with UTF-8"
-    expect cp1252_to "0063 0061 0066 00e9 0020 20ac err 0" "windows-1252 to Unicode (0x80 is the euro sign)"
+    expect cp1252_to "0063 0061 0066 00e9 0020 20ac err -122" "windows-1252 to Unicode (0x80 is the euro sign; U_AMBIGUOUS_ALIAS_WARNING from the open, as ICU)"
     expect latin1_from "6e 61 ef 76 65 20 1a err 0" "ISO-8859-1 has no euro sign: SUB (0x1a), as ICU"
-    expect cp1252_from "6e 61 ef 76 65 20 80 err 0" "windows-1252 has it"
-    expect sjis_to "0068 0069 3042 err 0" "Shift_JIS double-byte to Unicode"
-    expect sjis_from "68 69 82 a0 err 0" "and back"
+    expect cp1252_from "6e 61 ef 76 65 20 80 err -122" "windows-1252 has it"
+    expect sjis_to "0068 0069 3042 err -122" "Shift_JIS double-byte to Unicode"
+    expect sjis_from "68 69 82 a0 err -122" "and back"
     expect badutf8_to "fffd 0028 err 0" "bad UTF-8: U+FFFD for the bad sequence only"
     expect utf16_bom "0041 0042 err 0" "UTF-16 reads its byte order mark"
     expect utf16_from "ff fe 68 00 69 00 err 0" "and writes one, then little-endian, as ICU does on this platform"

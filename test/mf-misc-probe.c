@@ -188,8 +188,9 @@ int main(void)
     {
         hr = IMFClockStateSink_OnClockSetRate(clock_sink, 0, 1.0f);
         CHECKF(hr == S_OK, "OnClockSetRate(1.0) is S_OK (%#lx)", hr);
+        /* Wine 12 (2834): the SAR's rates are upstream's -- 0 (scrubbing) and 1 only */
         hr = IMFClockStateSink_OnClockSetRate(clock_sink, 0, 2.0f);
-        CHECKF(hr == S_OK, "OnClockSetRate(2.0) is S_OK (%#lx)", hr);
+        CHECKF(hr == (HRESULT)0xc00d36d0 /* MF_E_UNSUPPORTED_RATE */, "OnClockSetRate(2.0) is MF_E_UNSUPPORTED_RATE (%#lx)", hr);
     }
 
     IMFMediaSink_Shutdown(sink);

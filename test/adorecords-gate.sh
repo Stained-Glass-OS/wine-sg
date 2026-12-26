@@ -6,10 +6,10 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/adorecords-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutants (dlls/msado15/recordset.c): SG_MUTANT_ADO_FIND (Find does not look),
-# ADO_SORT (Sort is ignored), ADO_GETSTRING (the row delimiter is left off the
-# last row), ADO_MOVE (Move does not clamp), ADO_BYREF (a value given by a variable is stored as a reference), ADO_RESIZE (a recordset with
-# several columns clears the wrong memory when it grows).
+# Mutants (dlls/msado15/recordset.c, client_cursor.c): SG_MUTANT_ADO_FIND (Find
+# does not match), ADO_SORT (Sort is ignored), ADO_GETSTRING (the row delimiter
+# is left off the last row), ADO_MOVE (Move does not clamp), ADO_BYREF (a value
+# given by a variable is stored as a reference).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

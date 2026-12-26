@@ -7,8 +7,10 @@
 # uregex_setText; syntax errors; utext_setup/close of a stack and a heap UText, nothing written past
 # ICU's 144-byte UText. test/icuregex-probe.c.
 #   WINE=/opt/wine-sg/bin/wine test/icuregex-gate.sh
-# Mutants (dlls/icu/uregex.c): SG_MUTANT_UREGEX_NOT_COMPILED, SG_MUTANT_UREGEX_NEVER_MATCHES,
-# SG_MUTANT_UTEXT_PRIVB_64.
+# Wine 12: 6179 dropped; upstream's icu.dll is its bundled ICU 72 (real ICU, as Windows' icu.dll). The probe's
+# provider now has a clone function and sets pFuncs after utext_setup, as real providers (Windows Terminal's)
+# must: ICU calls pFuncs->clone/close unchecked. A heap UText's extra space is in its own block in real ICU
+# (flags HEAP_ALLOCATED|OPEN = 5; 10.0's said 7). No mutants left (upstream code).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -58,7 +60,7 @@ chk '^interval_bad=1,10309$' "{3,1}: U_REGEX_MAX_LT_MIN"
 chk '^null=1$' "a NULL expression: U_ILLEGAL_ARGUMENT_ERROR"
 chk '^failed_before=1,1$' "an error before: nothing done"
 chk '^close=1,1$' "utext_close calls the provider's close"
-chk '^heap=1,0,7$' "utext_setup without a UText: one of its own, with extra space"
+chk '^heap=1,0,5$' "utext_setup without a UText: one of its own, with extra space"
 chk '^heap_close=1$' "and closing it frees it"
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC

@@ -1,7 +1,7 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # RtlQueryRegistryValues (SUBKEY, NOVALUE with a name, REQUIRED with a default) and
-# NtOpenKey with no access still opening (patches/sg/2213): test/rtlquery-probe.c.  Uses a key of its
+# NtOpenKey with no access refused as on Windows (Wine 12; patches/sg/2213): test/rtlquery-probe.c.  Uses a key of its
 # own under HKLM\Software; no child process.
 #
 #   WINE=/opt/wine-sg/bin/wine test/rtlquery-gate.sh

@@ -96,7 +96,11 @@ if part label; then
     mkdir -p "$T/ddrive"; ln -s "$T/ddrive" "$WINEPREFIX/dosdevices/d:"
     # the mount manager learns its drives when it starts: a new prefix session for the new D:
     "$(sg_wineserver)" -k 2>/dev/null; "$(sg_wineserver)" -w 2>/dev/null
-    timeout 60 "$WINE" label D: GATEDISK > "$T/label.out" 2>/dev/null; rc=$?
+    # a standard user: the gate's own prefix runs programs with Administrators enabled, so label runs
+    # with that group deny-only (contools-std-probe.c: CreateRestrictedToken + CreateProcessAsUser)
+    x86_64-w64-mingw32-gcc -O1 -municode -o "$T/std.exe" "$(dirname "$0")/contools-std-probe.c" -ladvapi32 ||
+        fail "contools-std-probe did not build"
+    timeout 60 "$WINE" "$T/std.exe" label D: GATEDISK > "$T/label.out" 2>/dev/null; rc=$?
     [ "$rc" = 1 ] && [ "$(tr -d '\r' < "$T/label.out")" = "Access is denied." ] && [ ! -e "$T/ddrive/.windows-label" ] \
         && pass "label: a fixed disk's label needs an administrator (\"Access is denied.\", 1), as on Windows" \
         || fail "label as a standard user: rc $rc, $(cat "$T/label.out")"

@@ -22,7 +22,13 @@ T=$(mktemp -d /var/tmp/sg-imglist2.XXXXXX)
 export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;winemenubuilder.exe=d" WINESERVER
 cleanup() { "$WINESERVER" -k 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT INT TERM
-TMPDIR=/var/tmp "$MINGW" -O1 -o "$T/imglist2-probe.exe" "$HERE/imglist2-probe.c" -lcomctl32 -lole32 -luuid -lgdi32 \
+# ImageList_ReadEx/WriteEx are comctl32 6 exports only (as on Windows; Wine 12 splits comctl32 5/6): the probe
+# asks for Common Controls 6 in its manifest
+WINDRES="${WINDRES:-x86_64-w64-mingw32-windres}"
+command -v "$WINDRES" >/dev/null || { echo "SKIP: $WINDRES not installed"; exit 77; }
+printf '1 24 "%s"\n' "$HERE/theme-gallery.manifest" > "$T/m.rc"
+"$WINDRES" "$T/m.rc" -O coff -o "$T/m.o" || { echo "FAIL  manifest did not build"; exit 1; }
+TMPDIR=/var/tmp "$MINGW" -O1 -o "$T/imglist2-probe.exe" "$HERE/imglist2-probe.c" "$T/m.o" -lcomctl32 -lole32 -luuid -lgdi32 \
     || { echo "FAIL  probe did not build"; exit 1; }
 mkdir -p "$WINEPREFIX"
 timeout -s KILL 300 env DISPLAY= "$WINE" wineboot -i >/dev/null 2>&1

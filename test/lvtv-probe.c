@@ -261,8 +261,11 @@ int main(void)
     check(item.uStateEx == TVIS_EX_DISABLED, "TVIS_EX_DISABLED is kept");
     *(HTREEITEM *)&rc = a1;
     SendMessageW(tv, TVM_GETITEMRECT, TRUE, (LPARAM)&rc);
+    /* the button comes up at once: the tree view watches for a drag (its own message loop) until a button
+     * message comes; a WM_LBUTTONUP sent after the down never reaches that loop (with no real pointer
+     * nothing else ends it: Wine 12 hung there until the gate was killed) */
+    PostMessageW(tv, WM_LBUTTONUP, 0, MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
     SendMessageW(tv, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
-    SendMessageW(tv, WM_LBUTTONUP, 0, MAKELPARAM((rc.left + rc.right) / 2, (rc.top + rc.bottom) / 2));
     check((HTREEITEM)SendMessageW(tv, TVM_GETNEXTITEM, TVGN_CARET, 0) != a1, "a click does not select it");
 
     SetFocus(tv);

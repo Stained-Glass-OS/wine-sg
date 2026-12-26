@@ -56,6 +56,18 @@ series_fingerprint() {
     } | sha256sum | cut -d' ' -f1
 }
 
+# The server protocol's number, made from the protocol itself. make_requests adds one to the
+# tarball's number once, however often our requests have changed since the last release: every
+# package of one Wine version then has the same number, and wine-sg-redirect (and ntdll's own
+# check) take a running server of the old package for one the new programs can talk to. Above
+# upstream's numbers, below 2^31.
+number_server_protocol() {
+    local header=$1/include/wine/server_protocol.h sum
+    sum=$(grep -v '^#define SERVER_PROTOCOL_VERSION ' "$header" | cksum | cut -d' ' -f1)
+    sed -i "s/^#define SERVER_PROTOCOL_VERSION .*/#define SERVER_PROTOCOL_VERSION $((100000 + sum % 1000000000))/" "$header"
+    grep -q '^#define SERVER_PROTOCOL_VERSION [0-9]\{6,\}$' "$header" || { echo "no SERVER_PROTOCOL_VERSION" >&2; return 1; }
+}
+
 # Unpack the tarball and apply the series into directory $1.
 prepare_tree() {
     local dest=$1 tmp
@@ -68,6 +80,14 @@ prepare_tree() {
         # (tools/series-check.py holds the series to the same rule)
         patch -d "$tmp/wine-$WINE_VERSION" -p1 -s --fuzz=0 -i "$HERE/patches/$p"
     done < "$HERE/patches/series"
+    # generated files are not carried in the series (they are upstream's in the tarball and
+    # every patch would conflict on them): made again from what the series changed --
+    # the server protocol (protocol.def), the syscall tables and spec copies (the .spec
+    # files), configure and include/config.h.in (configure.ac)
+    log "  regenerating the server protocol, syscall tables, configure"
+    (cd "$tmp/wine-$WINE_VERSION" && perl tools/make_requests && perl tools/make_specfiles &&
+     autoconf -f && autoheader -f) >/dev/null
+    number_server_protocol "$tmp/wine-$WINE_VERSION"
     # our own file and folder icons' SVG sources (theme/icons.py), rendered next
     python3 "$HERE/theme/icons.py" "$tmp/wine-$WINE_VERSION" >/dev/null
     regenerate_theme_images "$tmp/wine-$WINE_VERSION"
@@ -78,7 +98,8 @@ prepare_tree() {
     rmdir "$tmp"
 }
 
-# The Light visual style ships pre-rendered .bmp/.cur/.ico, and a normal (non
+# The Light visual style (dlls/aero.msstyles since Wine 11: upstream renamed
+# light.msstyles to aero.msstyles) ships pre-rendered .bmp/.cur/.ico, and a normal (non
 # maintainer-mode) build packs those rather than re-rendering from the SVGs. Our
 # purple recolour (patches/sg/0031) edits the SVGs, so those images must be
 # regenerated from them, exactly as tools/buildimage does in maintainer mode --
@@ -86,7 +107,7 @@ prepare_tree() {
 # tools/buildimage only adds rsvg-convert's -o flag when RSVG equals
 # "rsvg-convert" (a full path silently drops it and every render fails).
 regenerate_theme_images() {
-    local tree=$1 dir="$1/dlls/light.msstyles" svg base ext
+    local tree=$1 dir="$1/dlls/aero.msstyles" svg base ext
     [[ -d "$dir" ]] || return 0
     if ! command -v rsvg-convert >/dev/null || ! command -v icotool >/dev/null || ! command -v convert >/dev/null; then
         log "  WARNING: rsvg-convert/icotool/convert missing; Light theme stays blue (see make deps)"
@@ -118,11 +139,11 @@ regenerate_theme_images() {
 
 # The Light style's Dark colour scheme (patches/sg/0160): dark.rc and the
 # dark_*.bmp images, generated from the Light INI and the images just rendered
-# (theme/dark.py), so Dark follows every change to Light. light.rc includes
+# (theme/dark.py), so Dark follows every change to Light. aero.rc includes
 # dark.rc; without it the style does not build, so a failure stops here.
 generate_dark_scheme() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'dark.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'dark.rc' "$dir/aero.rc" || return 0
     log "  generating the Dark colour scheme"
     python3 "$HERE/theme/dark.py" "$dir" >/dev/null
 }
@@ -130,20 +151,20 @@ generate_dark_scheme() {
 # The Light style's Rounded and Rounded Dark colour schemes (patches/sg/0486):
 # rounded.rc and the rounded_*/roundeddark_* images, derived from the Light
 # SVGs and INI by theme/rounded.py (it renders with tools/buildimage, as
-# above). light.rc includes rounded.rc; a failure stops here.
+# above). aero.rc includes rounded.rc; a failure stops here.
 generate_rounded_schemes() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'rounded.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'rounded.rc' "$dir/aero.rc" || return 0
     log "  generating the Rounded colour schemes"
     python3 "$HERE/theme/rounded.py" "$dir" >/dev/null
 }
 
 # The Horizon and Glass colour schemes (patches/sg/0743): eras.rc and the
 # horizon_*/glass_* images, drawn or recoloured from Light's by
-# theme/eras.py. light.rc includes eras.rc; a failure stops here.
+# theme/eras.py. aero.rc includes eras.rc; a failure stops here.
 generate_era_schemes() {
-    local dir="$1/dlls/light.msstyles"
-    [[ -f "$dir/light.rc" ]] && grep -q 'eras.rc' "$dir/light.rc" || return 0
+    local dir="$1/dlls/aero.msstyles"
+    [[ -f "$dir/aero.rc" ]] && grep -q 'eras.rc' "$dir/aero.rc" || return 0
     log "  generating the Horizon and Glass colour schemes"
     python3 "$HERE/theme/eras.py" "$dir" >/dev/null
 }
@@ -195,8 +216,11 @@ fi
 # and reconfigure rather than letting it fail later.
 mkdir -p "$OBJ_DIR"
 if [[ -f "$OBJ_DIR/Makefile" ]] && ! grep -qF "$SRC_DIR" "$OBJ_DIR/Makefile"; then
-    log "object tree was configured for a different path; reconfiguring"
-    rm -f "$OBJ_DIR/Makefile"
+    # the whole tree goes: another path is also another Wine version (wine-10.0, wine-12.0-rc2), whose
+    # sources are older than the last build's objects, and make kept those: half of each Wine
+    log "object tree was configured for a different path or Wine version; building from the start"
+    rm -rf "$OBJ_DIR"
+    mkdir -p "$OBJ_DIR"
 fi
 # A configure that failed in makedep (a header missing from include/Makefile.in,
 # 10.0-26..31) leaves only the Makefile's preamble: "make" then says "Wine build

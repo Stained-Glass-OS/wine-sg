@@ -188,7 +188,7 @@ static void check_revocation( void )
     ignored = ssl_policy( chain, CERT_CHAIN_POLICY_IGNORE_ALL_REV_UNKNOWN_FLAGS | CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG );
     strict = ssl_policy( chain, CERT_CHAIN_POLICY_ALLOW_UNKNOWN_CA_FLAG );
     printf( "revocation_unknown_ignored=%d (%#lx)\n", ignored == 0, ignored );
-    printf( "revocation_unknown_strict=%d (%#lx)\n", strict == (DWORD)CERT_E_REVOCATION_FAILURE, strict );
+    printf( "revocation_unknown_strict=%d (%#lx)\n", strict == (DWORD)CRYPT_E_REVOCATION_OFFLINE, strict );
     CertFreeCertificateChain( chain );
     CertFreeCertificateContext( end );
     CertCloseStore( store, 0 );

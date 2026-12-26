@@ -1,11 +1,15 @@
 #!/bin/sh
 . "$(dirname "$0")/scratch-home.sh"
 # ws2_32/ntdll: SIO_TCP_INITIAL_RTO (patches/sg/8900; test/tcprto-probe.c). libuv (every Node/Electron
-# program) and the JDK set it before a loopback connect; Wine answered "unimplemented ioctl". The gate
-# also reads the probe's sockets from the Linux side (pidfd_getfd) and checks TCP_SYNCNT: 3, 1 (no
-# retransmissions: the fewest Linux makes) and 9. That part is skipped where ptrace is not allowed.
+# program) and the JDK set it before a loopback connect; Wine answered "unimplemented ioctl". Wine 12
+# implements it upstream (Windows-run ws2_32 test_tcp_initial_rto): the connect attempt is bounded by
+# the time Windows would spend, Rtt * (2^(retransmissions+1) - 1) ms (TCP_USER_TIMEOUT; TCP_SYNCNT at
+# its maximum so the time decides), 21 s for the defaults; UNSPECIFIED is the default. The gate reads
+# the probe's sockets from the Linux side (pidfd_getfd): 3 retransmissions at the default 1 s = 15 s,
+# none = 1 s, and the third socket set to 3000 ms/9 then back to the defaults = 21 s. That part is
+# skipped where ptrace is not allowed.
 #   WINE=/opt/wine-sg/bin/wine test/tcprto-gate.sh
-# Mutant: SG_MUTANT_NO_INITIAL_RTO (dlls/ws2_32/socket.c).
+# No mutant: upstream code (8900 dropped); 10.0-1350 (8900: TCP_SYNCNT = retransmissions) fails the time rows.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -27,7 +31,7 @@ unset WAYLAND_DISPLAY DISPLAY
 timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 "$WINESERVER" -w
 
-# the TCP_SYNCNT of every TCP socket the prefix's wineserver holds (Wine's sockets live in the server),
+# the TCP_SYNCNT/TCP_USER_TIMEOUT of every TCP socket the prefix's wineserver holds (Wine's sockets live in the server),
 # read through pidfd_getfd; the server is the one whose working directory is the prefix's server dir
 cat > "$T/syncnt.py" <<'PY'
 import ctypes, os, socket, sys
@@ -50,7 +54,7 @@ for pid in os.listdir('/proc'):
         s = socket.socket(fileno=n)
         try:
             if s.type == socket.SOCK_STREAM and s.family in (socket.AF_INET, socket.AF_INET6):
-                vals.append(s.getsockopt(socket.IPPROTO_TCP, socket.TCP_SYNCNT))
+                vals.append('%d/%d' % (s.getsockopt(socket.IPPROTO_TCP, socket.TCP_SYNCNT), s.getsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT)))
         finally: s.detach(); os.close(n)
 print(' '.join(str(v) for v in sorted(vals)) if found else 'NOSERVER')
 PY
@@ -64,10 +68,10 @@ for p in tcprto-probe tcprto-probe32; do
     vals=$(python3 "$T/syncnt.py" "$WINEPREFIX" 2>&1)
     if [ "$vals" != NOSERVER ]; then
         case "$vals" in
-        NOPTRACE*) echo "SKIP  TCP_SYNCNT not readable here (ptrace)";;
-        *) for want in 1 3 9; do
-               if echo " $vals " | grep -q " $want "; then echo "PASS  a socket's TCP_SYNCNT is $want"
-               else echo "FAIL  no socket has TCP_SYNCNT $want (got: $vals)"; rc=1; fi
+        NOPTRACE*) echo "SKIP  TCP_SYNCNT/TCP_USER_TIMEOUT not readable here (ptrace)";;
+        *) for want in 127/15000 127/1000 127/21000; do
+               if echo " $vals " | grep -q " $want "; then echo "PASS  a socket's TCP_SYNCNT/TCP_USER_TIMEOUT is $want"
+               else echo "FAIL  no socket has TCP_SYNCNT/TCP_USER_TIMEOUT $want (got: $vals)"; rc=1; fi
            done;;
         esac
     else echo "FAIL  the prefix's wineserver not found"; rc=1; fi

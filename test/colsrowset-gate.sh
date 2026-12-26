@@ -7,6 +7,7 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/colsrowset-gate.sh
 # Mutant: SG_MUTANT_NO_COLUMNS_ROWSET (msdasql/session.c).
+# Also (6038): a value read through an ISequentialStream binding; mutant SG_MUTANT_DASQL_NO_STREAM (msdasql/rowset.c).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -43,7 +44,7 @@ for b in p64; do
     out=$(cd "$C" && timeout -s KILL 120 "$WINE" "C:\\$b.exe" 2>/dev/null </dev/null | tr -d '\r')
     printf '%s\n' "$out" | sed 's/^/      /'
     printf '%s\n' "$out" | grep -q '^DONE' || { fail "$b: the probe did not finish"; continue; }
-    for k in available columns_rowset columns_info row_values restart; do
+    for k in available columns_rowset columns_info row_values restart stream; do
         printf '%s\n' "$out" | grep -q "^$k=1" && pass "$b: $k" || fail "$b: $k ($(printf '%s\n' "$out" | grep "^$k=" || echo none))"
     done
 done

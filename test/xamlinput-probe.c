@@ -142,7 +142,16 @@ static HRESULT WINAPI c_execute(struct command *c, obj *param) { c->executed++; 
 static void *c_vtbl[] = { c_qi, c_addref, c_release, c_iids, c_name, c_trust, c_add, c_remove, c_can, c_execute };
 
 static HWND island;
-static void mouse(UINT msg, int x, int y) { SendMessageW(island, msg, msg == WM_LBUTTONDOWN ? MK_LBUTTON : 0, MAKELPARAM(x, y)); pump(50); }
+/* the pointer is there: the cursor over the island, as a person's would be (TrackMouseEvent's leave
+ * tracking posts WM_MOUSELEAVE at once when the cursor is elsewhere, as Windows does) */
+static void mouse(UINT msg, int x, int y)
+{
+    POINT pt = { x, y };
+    ClientToScreen(island, &pt);
+    SetCursorPos(pt.x, pt.y);
+    SendMessageW(island, msg, msg == WM_LBUTTONDOWN ? MK_LBUTTON : 0, MAKELPARAM(x, y));
+    pump(50);
+}
 
 int main(void)
 {

@@ -97,6 +97,11 @@ int main(int argc, char **argv)
     si.lpAttributeList = HeapAlloc(GetProcessHeap(), 0, size);
     InitializeProcThreadAttributeList(si.lpAttributeList, 1, 0, &size);
     UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, hpc, sizeof(hpc), NULL, NULL);
+    /* a terminal host's way (Windows keeps a parent's redirected standard handles for a pseudo-console
+     * child unless STARTF_USESTDHANDLES says otherwise: kernel32 process tests, Wine 12 43fe338934; the
+     * gate runs this with its output redirected); NULL handles = the pseudo console's */
+    si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+    si.StartupInfo.hStdInput = si.StartupInfo.hStdOutput = si.StartupInfo.hStdError = NULL;
     ok = CreateProcessA(NULL, cmdline, NULL, NULL, FALSE, EXTENDED_STARTUPINFO_PRESENT, NULL, NULL, &si.StartupInfo, &pi);
     printf("spawned=%d\n", ok);
     if (!ok) { printf("done=1\n"); return 0; }

@@ -43,8 +43,11 @@ grep -q "^DONE" "$T/o" || { fail "the probe did not finish"; head -30 "$T/o"; ec
 [ "$(v CD0)" = heXXllo ] && [ "$(v CD1)" = hXllo ] && [ "$(v CD2)" = "JXllo 5 Xl" ] && [ "$(v CD3)" = "JXllo!" ] && pass "CharacterData insertData, deleteData, replaceData, substringData, length" || fail "chardata: $(grep '^CD' "$T/o" | tr '\n' ' ')"
 [ "$(v SAN)" = v ] && [ "$(v SAN2)" = "5 string" ] && [ "$(v SAN3)" = "later later" ] && [ "$(v SNI)" = baz ] && pass "document mode 11: setAttributeNode and setNamedItem make getAttribute return the value, also after the node's value changes" || fail "setAttributeNode: $(grep '^SAN\|^SNI' "$T/o" | tr '\n' ' ')"
 [ "$(v SAN4 | cut -d' ' -f1-2)" = "one two" ] && pass "setAttributeNode over an attribute made by setAttribute returns that attribute" || fail "replace: $(v SAN4)"
-[ "$(v RNI)" = "baz null" ] && [ "$(v RAN)" = "parentElement= false" ] && pass "attributes.removeNamedItem and removeAttributeNode return the detached attribute" || fail "remove attr: $(v RNI) $(v RAN)"
-[ "$(v ATTR)" = "2 null null false" ] && pass "an attribute node: nodeType 2, no siblings" || fail "attr: $(v ATTR)"
+# RAN: the element's first attribute node, detached (Windows: id=at; Gecko lists parsed attributes last first: title=1)
+ran=$(v RAN)
+[ "$(v RNI)" = "baz null" ] && { [ "$ran" = "id=at false" ] || [ "$ran" = "title=1 false" ]; } && pass "attributes.removeNamedItem and removeAttributeNode return the detached attribute" || fail "remove attr: $(v RNI) $(v RAN)"
+# ownerDocument of an attribute made by createAttribute is the document (Wine's Windows-run mshtml dom.js tests)
+[ "$(v ATTR)" = "2 null null true" ] && pass "an attribute node: nodeType 2, no siblings, its document" || fail "attr: $(v ATTR)"
 [ "$(w ISDIS_DEEP)" = "00000000 -1" ] && [ "$(w ISDIS_E1)" = "00000000 0" ] && [ "$(w DIS_DEEP)" = 0 ] && pass "isDisabled looks at the ancestors, disabled does not" || fail "isDisabled: $(grep ISDIS "$T/o" | tr '\n' ' ')"
 [ "$(w CANHTML_DIV)" = "00000000 -1" ] && [ "$(w CANHTML_BR)" = "00000000 0" ] && pass "canHaveHTML: div yes, br no" || fail "canHaveHTML"
 [ "$(w HIDEFOCUS)" = "00000000 -1 0" ] && pass "hideFocus reflects" || fail "hideFocus: $(w HIDEFOCUS)"

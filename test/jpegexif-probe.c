@@ -120,7 +120,7 @@ static UINT make_exif(BYTE *p, int be, UINT ifd_off, BOOL good_header)
     return data;
 }
 
-enum variant { V_LE, V_BE, V_BE_OFF, V_PREFIX, V_XMP_FIRST, V_BAD_TIFF, V_NONE };
+enum variant { V_LE, V_BE, V_BE_OFF, V_PREFIX, V_XMP_FIRST, V_BAD_TIFF, V_FILL, V_NONE };
 
 static BOOL build(struct buf *jpeg, enum variant v)
 {
@@ -146,6 +146,7 @@ static BOOL build(struct buf *jpeg, enum variant v)
         memcpy(seg + n, xmp, sizeof(xmp)); n += sizeof(xmp);
         memcpy(seg + n, "<x/>", 4); n += 4;
     }
+    if (v == V_FILL) { seg[n++] = 0xff; seg[n++] = 0xff; seg[n++] = 0xff; } /* fill bytes (ITU T.81, B.1.1.2) */
     seg[n++] = 0xff; seg[n++] = 0xe1; seg[n++] = 0; seg[n++] = 0; /* length patched below */
     p = seg + n;
     memcpy(p, "Exif\0\0", 6);
@@ -311,6 +312,7 @@ int main(void)
     test_variant(V_BE_OFF, "big-endian Exif, IFD at offset 16");
     test_variant(V_PREFIX, "Exif after JFIF, COM and APP2");
     test_variant(V_XMP_FIRST, "non-Exif APP1 before the Exif one");
+    test_variant(V_FILL, "Exif after fill bytes");
     test_variant(V_BAD_TIFF, "invalid TIFF header");
     test_variant(V_NONE, "no Exif");
 

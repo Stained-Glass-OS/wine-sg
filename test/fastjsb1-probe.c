@@ -144,6 +144,9 @@ static struct { IActiveScriptSite iface; } site = { { &svt } };
 
 typedef struct { IActiveScript *as; Parse *ap; } Eng;
 
+/* IE11's engine version: 0x503 in Wine 10, 0x104|HTML in Wine 12 (which numbers them as mshtml does:
+ * 0x102 IE9, 0x103 IE10, 0x104 IE11); 10's 0x504 was a Wine-only version with the ES6 Math functions */
+static LONG g_ver = 0x503;
 static HRESULT eng_new(Eng *e, int with_host)
 {
     HRESULT hr = CoCreateInstance(&CLSID_JScript_, NULL, CLSCTX_INPROC_SERVER, &IID_IActiveScript, (void**)&e->as);
@@ -151,7 +154,7 @@ static HRESULT eng_new(Eng *e, int with_host)
     {
         IActiveScriptProperty *pr; VARIANT pv;
         IActiveScript_QueryInterface(e->as, &IID_IActiveScriptProperty_, (void**)&pr);
-        V_VT(&pv) = VT_I4; V_I4(&pv) = 0x503;
+        V_VT(&pv) = VT_I4; V_I4(&pv) = g_ver;
         IActiveScriptProperty_SetProperty(pr, SCRIPTPROP_INVOKEVERSIONING, NULL, &pv);
         IActiveScriptProperty_Release(pr);
     }
@@ -241,6 +244,16 @@ int main(void)
     IActiveScriptProperty *prop; IDispatch *gd; DISPID id; DWORD flags; VARIANT v;
     setvbuf(stdout, NULL, _IONBF, 0);
     CoInitialize(NULL);
+
+    {
+        VARIANT r;
+        VariantInit(&r); g_ver = 0x504;
+        eng_new(&e, 0);
+        if (!eval(&e, L"typeof Math.trunc", &r) && V_VT(&r) == VT_BSTR && !lstrcmpW(V_BSTR(&r), L"undefined")) P("NUM=12\n");
+        else g_ver = 0x503;
+        VariantClear(&r);
+        eng_free(&e);
+    }
 
     /* calling or constructing from an instance is "Function expected" (5002) */
     eng_new(&e, 0);

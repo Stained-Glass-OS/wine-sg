@@ -5,7 +5,8 @@
 #     its primary key (the provider's PRIMARY_KEYS schema); AddNew + Update an INSERT; Delete a DELETE
 #   - in batch mode (adLockBatchOptimistic) the changes wait for UpdateBatch; CancelBatch takes them back
 #   - a row changed by someone else since it was read is a conflict (0x80040E38), not overwritten
-#   - a read-only recordset writes nothing
+#   - a read-only recordset writes nothing; under a read-only lock AddNew, Update and Delete fail with
+#     3251 (adErrFeatureNotAvailable), as on Windows
 # Before, Update/UpdateBatch returned E_NOTIMPL/E_FAIL and nothing was written.
 # The driver is test/adomock-driver.c: one table in a file, the statements logged.
 #   WINE=/opt/wine-sg/bin/wine test/adoupdate-gate.sh
@@ -62,6 +63,11 @@ expect after_cancel "2,Bobby,41;4,Dee,20;5,Eve,25" "and nothing of the cancelled
 expect conflict 80040E38 "a row someone else changed since it was read is a conflict"
 expect after_conflict "2,Bobby,77;4,Dee,20;5,Eve,25" "their change is not overwritten"
 expect after_readonly "2,Bobby,77;4,Dee,20;5,Eve,25" "a read-only recordset writes nothing"
+expect readonly_err CB3 "a field of a read-only recordset cannot be changed (3251)"
+expect ro_addnew CB3 "AddNew under a read-only lock fails with 3251 (adErrFeatureNotAvailable)"
+expect ro_update CB3 "Update under a read-only lock fails with 3251"
+expect ro_delete CB3 "Delete under a read-only lock fails with 3251"
+expect ro_count 0 "and no row was added"
 log=$(tr -d '\r' < "$C/adomock.log" 2>/dev/null)
 printf '%s\n' "$log" | grep -q "PRIMARYKEYS" && pass "the table's primary key is asked for" || fail "no PRIMARYKEYS in the log"
 printf '%s\n' "$log" | grep -qF "SQL UPDATE People SET Name = ? WHERE Id = ? AND Name = ? | 1:'Anna' | 2:1 | 3:'Ann'" &&

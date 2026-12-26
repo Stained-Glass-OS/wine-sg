@@ -68,6 +68,9 @@ int main(void)
     counter->CounterId = 1;
     counter->Type = 0x40020000; /* PERF_COUNTER_RAWCOUNT-ish, value is opaque to us */
     counter->Size = sizeof(UINT64);
+    /* a counter read through PerfSetCounterRefValue's address is declared by reference (Wine's Windows-run
+     * advapi32 perf test: without it, ERROR_INVALID_PARAMETER) */
+    counter->Attrib = 0x1; /* PERF_ATTRIB_BY_REFERENCE (perflib.h; not in mingw's headers) */
     err = PerfSetCounterSetInfo( provider, info, sizeof(buf) );
     check( err == ERROR_SUCCESS, "PerfSetCounterSetInfo registers a single-instance counter set" );
     err = PerfSetCounterSetInfo( provider, info, sizeof(buf) );

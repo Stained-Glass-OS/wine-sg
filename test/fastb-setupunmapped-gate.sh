@@ -2,6 +2,8 @@
 . "$(dirname "$0")/scratch-home.sh"
 # Patch 3610: SetupDiGetDeviceRegistryProperty on a property Windows knows but the device lacks fails with
 # ERROR_INVALID_DATA (ntoskrnl test); unused and unknown numbers stay ERROR_INVALID_REG_PROPERTY.
+# SPDRP_ENUMERATOR_NAME is the instance ID's first part ("ROOT"), as Windows answers (Wine's setupapi
+# devinst.c test, run on Windows; Wine 12 has it, winestack1 2026-12-22): success, not ERROR_INVALID_DATA.
 #   WINE=/path/to/build/wine test/fastb-setupunmapped-gate.sh      SG_XVFB_N=261 to name the display
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -37,7 +39,7 @@ check() { if grep -qx "$1" "$T/probe.out"; then echo "PASS  $1"; else echo "FAIL
 check "devtypeA=13"
 check "securityA=13"
 check "removalA=13"
-check "enumeratorA=13"
+check "enumeratorA=0"
 check "unused0A=3758096905"
 check "unused2A=3758096905"
 check "maxA=3758096905"
@@ -45,7 +47,7 @@ check "minus1A=3758096905"
 check "devtypeW=13"
 check "securityW=13"
 check "removalW=13"
-check "enumeratorW=13"
+check "enumeratorW=0"
 check "unused0W=3758096905"
 check "unused2W=3758096905"
 check "maxW=3758096905"

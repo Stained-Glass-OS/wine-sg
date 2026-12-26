@@ -29,6 +29,8 @@ timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1
 RC=0
 for p in p64 p32; do
     for dll in msvcr70 msvcr71 msvcr80 msvcr90 msvcr100 msvcr110 msvcr120 ucrtbase; do
+        # Windows has these only as 32-bit DLLs (Wine 12 builds them for i386 alone)
+        case "$p:$dll" in p64:msvcr70|p64:msvcr71|p64:msvcrtd|p64:crtdll) continue;; esac  # crt32only
         out=$(cd "$T" && timeout -s KILL 120 "$WINE" "$T/$p.exe" $dll 2>/dev/null </dev/null | tr -d '\r')
         if printf '%s\n' "$out" | grep -qx 'RESULT: PASS'; then
             echo "ok   $p $dll ($(printf '%s\n' "$out" | grep -c '^ok') checks)"

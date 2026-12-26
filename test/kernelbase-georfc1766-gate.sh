@@ -4,7 +4,8 @@
 #
 #   WINE=/opt/wine-sg/bin/wine test/kernelbase-georfc1766-gate.sh
 #   WINESERVER=... when it is not beside $WINE (a build tree)
-# Mutant: SG_MUTANT_GEO_RFC1766 (kernelbase/locale.c).
+# Wine 12: GEO_RFC1766 is upstream's (5045 dropped; Windows-tested in kernel32's tests: lower-case
+# nation): the SG_MUTANT_GEO_RFC1766 mutant is retired, the gate stays as a regression test.
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"

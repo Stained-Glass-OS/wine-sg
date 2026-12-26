@@ -34,7 +34,7 @@ export WINEPREFIX="$T/prefix" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=;w
 cleanup() { "$WINESERVER" -k 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT INT TERM
 D=$(dirname "$WINE"); INC=
-for i in "$D/../include/wine/windows" "$D/include" "$D/../wine-10.0/include" /usr/share/mingw-w64/include; do
+for i in "$D/../include/wine/windows" "$D/../src/include" "$D/include" "$D/../wine-10.0/include" /usr/share/mingw-w64/include; do
     [ -z "$INC" ] && [ -f "$i/unknwn.idl" ] && INC=$i
 done
 [ -n "$INC" ] || { echo "SKIP: no unknwn.idl"; exit 77; }

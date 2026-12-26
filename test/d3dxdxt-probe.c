@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <stdint.h>
+#include <stdlib.h>
 
 static int failures;
 
@@ -41,6 +42,17 @@ static const uint32_t compress_src[] =
     0xffffffff, 0x00ffffff, 0xffffffff, 0x00ffffff, 0xffffffff, 0x00ffffff, 0xffffffff, 0x00ffffff,
 };
 
+/* each channel within 1 of the Windows value: the Wine test (test_dxt_premultiplied_alpha) compares the
+ * un-premultiplied colours with max_diff 1 */
+static int close_to(uint32_t a, uint32_t b)
+{
+    int i;
+
+    for (i = 0; i < 32; i += 8)
+        if (abs((int)((a >> i) & 0xff) - (int)((b >> i) & 0xff)) > 1) return 0;
+    return 1;
+}
+
 static int surface_matches(IDirect3DSurface9 *surf, const uint32_t *want, const char *what)
 {
     D3DLOCKED_RECT lr;
@@ -51,7 +63,7 @@ static int surface_matches(IDirect3DSurface9 *surf, const uint32_t *want, const 
         for (x = 0; x < 4; x++)
         {
             uint32_t got = *(uint32_t *)((BYTE *)lr.pBits + y * lr.Pitch + x * 4);
-            if (got != want[y * 4 + x]) { if (!bad) printf("  %s (%d,%d): %08x, want %08x\n", what, x, y, got, want[y * 4 + x]); bad++; }
+            if (!close_to(got, want[y * 4 + x])) { if (!bad) printf("  %s (%d,%d): %08x, want %08x\n", what, x, y, got, want[y * 4 + x]); bad++; }
         }
     IDirect3DSurface9_UnlockRect(surf);
     return !bad;

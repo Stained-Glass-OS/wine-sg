@@ -1,5 +1,6 @@
 /* icu.dll, Windows' combined ICU library (patches/sg/6127): character properties and strings,
- * converters forwarded to icuuc; and the api set ext-ms-win-shell32-shellfolders-l1-1-0 (shell32).
+ * converters forwarded to icuuc; and the api set ext-ms-win-shell32-shellfolders-l1-1-0 (Windows'
+ * schema: windows.storage.dll, where shell32's known-folder functions live; 10.0's said shell32).
  * Windows Terminal links to u_charType, u_countChar32, u_foldCase and u_strToUTF32 in icu.dll and to
  * that api set, and would not load. Prints KEY=VALUE lines. */
 #include <windows.h>
@@ -50,10 +51,15 @@ int main(void)
     printf("ucnv=%d\n", cnv != NULL && err <= 0);
     if (cnv && close) close(cnv);
     {
-        /* the api set Windows Terminal also links to: shell32's known folders */
+        /* the api set Windows Terminal also links to: the known folders (windows.storage on
+         * Windows 10/11 and Wine 12; shell32 on Wine 10.0) */
         HMODULE set = LoadLibraryA("ext-ms-win-shell32-shellfolders-l1-1-0.dll");
         void *fn = set ? (void *)GetProcAddress(set, "SHGetKnownFolderPath") : NULL;
-        printf("apiset=%d\n", fn != NULL && fn == (void *)GetProcAddress(LoadLibraryA("shell32.dll"), "SHGetKnownFolderPath"));
+        void *st = (void *)GetProcAddress(LoadLibraryA("windows.storage.dll"), "SHGetKnownFolderPath");
+        void *sh = (void *)GetProcAddress(LoadLibraryA("shell32.dll"), "SHGetKnownFolderPath");
+        printf("apiset=%d\n", fn != NULL && (fn == st || fn == sh));
+        printf("apiset_names=%d\n", set && GetProcAddress(set, "SHGetLocalizedName") && GetProcAddress(set, "SHRemoveLocalizedName") &&
+               GetProcAddress(set, "SHSetLocalizedName") && GetProcAddress(set, "SHGetFolderPathW"));
     }
     return 0;
 }

@@ -151,8 +151,11 @@ wait_for 15 eval '[ ! -e "$DESK/b.txt" ] && [ ! -e "$DESK/c.txt" ]' && pass "Del
 xdotool mousemove 900 150 click 3
 if wait_for 10 menu_open; then
     xdotool key o n; sleep 2
+    # (every icon in the first column: its middle half a grid square from the left; the grid follows
+    # the icon title font -- 86 px with 10.0's 8 pt Tahoma, 88 with Windows' 9 pt that Wine 12 has)
+    col=$(( $(dump | sed -n 's/^metrics .*grid=\([0-9]*\).*/\1/p') / 2 ))
     ! "$WINE" reg query 'HKCU\Software\Stained Glass\Desktop\IconPositions' >/dev/null 2>&1 && \
-        [ -z "$(dump | grep '^item' | cut -d' ' -f3 | cut -d, -f1 | grep -vx 43)" ] \
+        [ -z "$(dump | grep '^item' | cut -d' ' -f3 | cut -d, -f1 | grep -vx "$col")" ] \
         && pass "Sort by > Name lines the icons up again" || fail "after Sort by: $(dump | tr '\n' '|')"
 else fail "no desktop menu for Sort by"; fi
 cp "$DUMP" "$T/dump-desktop-end.txt"
