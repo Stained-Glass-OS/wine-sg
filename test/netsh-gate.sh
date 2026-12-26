@@ -11,7 +11,7 @@
 #   it does not know still succeed quietly, as before.
 #
 #   WINE=/opt/wine-sg/bin/wine test/netsh-gate.sh
-# Mutant: SG_MUTANT_TEMPFILE_NAME_ANYWAY (8973).
+# Mutants: SG_MUTANT_TEMPFILE_NAME_ANYWAY (8973), SG_MUTANT_NET_SHARED_POSITION (8976).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -98,6 +98,24 @@ case "$out" in *"requires elevation"*) [ $code = 1 ] && pass "a refusal reads as
 # (advfirewall is the firewall's now: test/fwnetsh-gate.sh)
 run netsh http add urlacl url=http://+:8080/ user=Everyone
 [ $code = 0 ] && [ -z "$calls" ] && pass "commands netsh does not know still succeed quietly" || fail "http add urlacl ($code): $calls"
+
+# an answer read while it is still being written, line by line for half a second, as sg-netctl
+# writes (8976): what was written while netsh went back to the start landed over the first lines
+cat > "$T/slow-netctl" <<'EOF'
+#!/usr/bin/python3
+import os, sys, time
+def line(t): os.write(1, (t + "\n").encode())
+for t in ("ADAPTER eth0", "TYPE ethernet", "STATE connected", "IPV4-METHOD auto", "IPV4-ADDRESS 10.0.2.15/24", "IPV4-GATEWAY 10.0.2.2", "END"): line(t)
+end = time.monotonic() + 0.5; n = 0
+while time.monotonic() < end: n += 1; line("NOTE %d" % n)
+line("OK")
+EOF
+chmod +x "$T/slow-netctl"; whole=0
+for i in 1 2 3; do
+    SG_NETCTL="$T/slow-netctl" run netsh interface ip show config
+    case "$out" in *'Configuration for interface "eth0"'*'10.0.2.15'*'10.0.2.2'*) whole=$((whole + 1)) ;; *) echo "      run $i: $(printf '%s' "$out" | head -c 200 | tr '\n' '|')" ;; esac
+done
+[ $whole = 3 ] && pass "an answer still being written is read whole (3 of 3)" || fail "an answer still being written is read whole: $whole of 3"
 
 # a TEMP nobody can write to, not root either (sysfs): GetTempFileName says so, and the commands
 # use /tmp (wine-sg 8973; on every new machine TEMP was SYSTEM's own folder, ledger i1852)
