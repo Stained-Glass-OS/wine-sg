@@ -3,7 +3,7 @@
 # The environment a Windows program gives a Linux program it starts (8978, ledger i1857), as on Wine 10: the variables
 # set for it, not those taken away, with Linux's own PATH, HOME, language and XDG_ folders under their own names.
 # Wine 12 handed on its own Unix environment as it was.
-#   WINE=/opt/wine-sg/bin/wine test/childenv-gate.sh      Mutant: SG_MUTANT_CHILD_ENV_OURS (ntdll/unix/env.c)
+#   WINE=/opt/wine-sg/bin/wine test/childenv-gate.sh      Mutants: SG_MUTANT_CHILD_ENV_OURS, SG_MUTANT_CHILD_ENV_NO_SESSION (ntdll/unix/env.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -18,6 +18,7 @@ RC=0
 x86_64-w64-mingw32-gcc -O2 -w -o "$T/childenv-probe.exe" "$HERE/childenv-probe.c" || { echo "FAIL  probe did not build"; exit 1; }
 mkdir -p "$WINEPREFIX"; timeout -s KILL 300 "$WINE" wineboot -i >/dev/null 2>&1; "$WINESERVER" -w
 cp "$T/childenv-probe.exe" "$WINEPREFIX/drive_c/"
+export DISPLAY=:99 XAUTHORITY="$T/xauth" DBUS_SESSION_BUS_ADDRESS="unix:path=$T/bus"   # (nothing is there: the probe is a console program)
 export KEEP_NOT=1 KEEP_ME=1 QT_SG_GATE=x LANG=C.UTF-8 TMPDIR=/var/tmp XDG_CONFIG_HOME="$T/cfg"
 probe() { timeout -s KILL 60 "$WINE" 'C:\childenv-probe.exe' "$1" 2>/dev/null | tr -d '\r' > "$T/out"; }
 has() { if grep -qxF "$2" "$T/out"; then echo "PASS  $1"; else echo "FAIL  $1: $(grep "^${2%%=*}=" "$T/out" | tr '\n' ' ')"; RC=1; fi; }
@@ -34,5 +35,7 @@ for m in run deep; do
 done
 probe block; has "an environment block given to it" ONLY=this; no "nothing of ours beside it" FOO; no "nor what we have" KEEP_ME
 has "but Linux's PATH, not the block's" "PATH=$PATH"
+has "and, as it names none, our display" "DISPLAY=:99"; has "our key to it" "XAUTHORITY=$T/xauth"; has "our message bus" "DBUS_SESSION_BUS_ADDRESS=unix:path=$T/bus"
+probe blockown; has "a block that names its own display: that one" DISPLAY=:7; has "and its own bus" DBUS_SESSION_BUS_ADDRESS=unix:path=/own; has "ours for what it does not name" "XAUTHORITY=$T/xauth"
 [ "$RC" = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit "$RC"

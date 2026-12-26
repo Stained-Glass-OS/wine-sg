@@ -1,8 +1,7 @@
 /* childenv-probe: what a Linux program, and the Unix side of a Windows one, gets of the environment (wine-sg 8978)
  * childenv-probe run        sets FOO, EDITOR, takes KEEP_NOT away, runs /usr/bin/env
- * childenv-probe block      gives the program an environment block of its own
+ * childenv-probe block      gives the program an environment block of its own; blockown: one with a display and a bus
  * childenv-probe deep       the same through a second Windows program
- * childenv-probe unixside   prints this process's Unix environment (/proc/self/environ)
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <windows.h>
 #include <stdio.h>
@@ -19,7 +18,7 @@ int main( int argc, char **argv )
     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE }; STARTUPINFOA si = { sizeof(si) }; PROCESS_INFORMATION pi;
     char tool[] = "\\\\?\\unix\\usr\\bin\\env", self[MAX_PATH + 16]; HANDLE f; int i;
     if (!strcmp( argv[1], "unixside" )) { show( "\\\\?\\unix\\proc\\self\\environ" ); return 0; }
-    if (strcmp( argv[1], "kid" ) && strcmp( argv[1], "block" ))
+    if (strcmp( argv[1], "kid" ) && strncmp( argv[1], "block", 5 ))
     {
         SetEnvironmentVariableA( "FOO", "bar" ); SetEnvironmentVariableA( "EDITOR", "nano" );
         SetEnvironmentVariableA( "KEEP_NOT", NULL ); SetEnvironmentVariableA( "LANG", "de_DE.UTF-8" ); SetEnvironmentVariableA( "WINE_HOST_XDG_X", "no" );
@@ -32,7 +31,7 @@ int main( int argc, char **argv )
     DeleteFileA( "C:\\env.out" );
     f = CreateFileA( "C:\\env.out", GENERIC_WRITE, 7, &sa, CREATE_ALWAYS, 0, NULL );
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = f;
-    if (!CreateProcessA( tool, tool, NULL, NULL, TRUE, 0, strcmp( argv[1], "block" ) ? NULL : "ONLY=this\0PATH=C:\\bad\0", NULL, &si, &pi )) printf( "fail %lu\n", GetLastError() );
+    if (!CreateProcessA( tool, tool, NULL, NULL, TRUE, 0, strncmp( argv[1], "block", 5 ) ? NULL : argv[1][5] ? "DBUS_SESSION_BUS_ADDRESS=unix:path=/own\0DISPLAY=:7\0ONLY=this\0" : "ONLY=this\0PATH=C:\\bad\0", NULL, &si, &pi )) printf( "fail %lu\n", GetLastError() );
     CloseHandle( f );
     for (i = 0; i < 50 && GetFileAttributesA( "C:\\env.out" ) != INVALID_FILE_ATTRIBUTES; i++)
     {

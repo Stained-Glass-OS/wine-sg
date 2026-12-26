@@ -1347,6 +1347,14 @@ test-cwdref:
 	WINE=$(PREFIX)/bin/wine test/cwdref-gate.sh
 
 # a Linux program has the environment the Windows one that starts it gives (8978)
+.PHONY: test-linkname test-contty
+# the final path of a file opened through a link (8979); a shell in a pseudo console (8991)
+test-linkname:
+	WINE=$(PREFIX)/bin/wine test/linkname-gate.sh
+
+test-contty:
+	WINE=$(PREFIX)/bin/wine test/contty-gate.sh
+
 .PHONY: test-childenv
 test-childenv:
 	WINE=$(PREFIX)/bin/wine test/childenv-gate.sh
