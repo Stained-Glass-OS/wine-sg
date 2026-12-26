@@ -216,8 +216,11 @@ fi
 # and reconfigure rather than letting it fail later.
 mkdir -p "$OBJ_DIR"
 if [[ -f "$OBJ_DIR/Makefile" ]] && ! grep -qF "$SRC_DIR" "$OBJ_DIR/Makefile"; then
-    log "object tree was configured for a different path; reconfiguring"
-    rm -f "$OBJ_DIR/Makefile"
+    # the whole tree goes: another path is also another Wine version (wine-10.0, wine-12.0-rc2), whose
+    # sources are older than the last build's objects, and make kept those: half of each Wine
+    log "object tree was configured for a different path or Wine version; building from the start"
+    rm -rf "$OBJ_DIR"
+    mkdir -p "$OBJ_DIR"
 fi
 # A configure that failed in makedep (a header missing from include/Makefile.in,
 # 10.0-26..31) leaves only the Makefile's preamble: "make" then says "Wine build

@@ -5,9 +5,9 @@
 # WinSta0\sg-elevated-<display>, whose windows IsWindowVisible calls hidden
 # (not our desktop), so no elevated window had a button. Its style says
 # whether it is shown. The compositor's WINDOWS list (sg-lockctl WINDOWS
-# --out) says which is focused or minimized: a click brings it forward
-# (ACTIVATE), minimizes it when it is in front (MINIMIZE), and brings it
-# back once minimized. A stand-in sg-lockctl (SG_LOCKCTL) serves the list
+# --out) says which is focused or minimized: a click brings it forward,
+# minimizes it when it is in front, and brings it back once minimized, the
+# server doing it by the foreground rules. A stand-in sg-lockctl (SG_LOCKCTL) serves the list
 # the gate writes and records what it is asked.
 #
 #   WINE=/opt/wine-sg/bin/wine test/elevmin-gate.sh
@@ -44,6 +44,8 @@ cat > "$T/session.sh" <<EOF
 cd "$WINEPREFIX/drive_c"
 mkdir -p "$T/run"
 export SG_LOCK_CONTROL=/nonexistent SG_LOCKCTL="$T/fake-lockctl" SG_FAKE_DIR="$T" XDG_RUNTIME_DIR="$T/run"
+# the two desktops share this X server, where the elevated one's window, brought forward, covers the taskbar
+up() { xdotool search --name 'shell - Wine Desktop' windowraise 2>/dev/null; sleep 0.5; }
 S() { echo "== \$1" >> "$T/log.out"; "$WINE" taskbar-probe.exe state 2>/dev/null | tr -d '\r' >> "$T/log.out"; }
 mid() { echo "\$1" | awk -F, '{ printf "%d %d", (\$1 + \$3) / 2, (\$2 + \$4) / 2 }'; }
 first() { "$WINE" taskbar-probe.exe state 2>/dev/null | tr -d '\r' | sed -n "s/^\$1=//p" | head -1; }
@@ -58,12 +60,12 @@ printf '3 %s 100 100 300 200 shown - Elevated Probe\n' "\$X" > "$T/windows"
 sleep 3
 S listed
 B=\$(first button)
-xdotool mousemove \$(mid "\$B") click 1; sleep 2
+up; xdotool mousemove \$(mid "\$B") click 1; sleep 2
 printf '3 %s 100 100 300 200 shown focused Elevated Probe\n' "\$X" > "$T/windows"; sleep 2.5
 S focused
-xdotool mousemove \$(mid "\$B") click 1; sleep 2
+up; xdotool mousemove \$(mid "\$B") click 1; sleep 2
 printf '3 %s 100 100 300 200 minimized - Elevated Probe\n' "\$X" > "$T/windows"; sleep 2.5
-xdotool mousemove \$(mid "\$B") click 1; sleep 2
+up; xdotool mousemove \$(mid "\$B") click 1; sleep 2
 EOF
 chmod +x "$T/session.sh"
 timeout -s KILL 300 xvfb-run -a -s '-screen 0 1024x700x24' "$T/session.sh"
@@ -74,9 +76,11 @@ count() { awk -v s="== $1" -v k="$2" '$0 == s { on = 1; next } /^== / { on = 0 }
 X=$(cat "$T/xwin" 2>/dev/null)
 [ -n "$X" ] || fail "the elevated probe did not start: $(cat "$T/probe.out")"
 [ "$(count listed button)" = 1 ] && pass "the elevated window has a button" || fail "buttons: $(count listed button)"
-sed -n 1p "$T/commands" 2>/dev/null | grep -qx "ACTIVATE 3 $X" && pass "a click brings it forward (ACTIVATE 3 $X)" || fail "first click: $(sed -n 1p "$T/commands" 2>/dev/null)"
-sed -n 2p "$T/commands" 2>/dev/null | grep -qx "MINIMIZE 3 $X" && pass "in front, a click minimizes it (MINIMIZE 3 $X)" || fail "second click: $(sed -n 2p "$T/commands" 2>/dev/null)"
-sed -n 3p "$T/commands" 2>/dev/null | grep -qx "ACTIVATE 3 $X" && pass "minimized, a click brings it back (ACTIVATE)" || fail "third click: $(sed -n 3p "$T/commands" 2>/dev/null)"
+# the server brings it forward and minimizes it, by the foreground rules, for the click on the taskbar (GitHub #36):
+# the compositor is asked for neither (its ACTIVATE and MINIMIZE were anyone's in the session)
+did=$(tr -d '\r' < "$T/probe.out" | grep -E '^(front|minimized)$' | tr '\n' ' ')
+[ "$did" = "front minimized " ] && pass "a click brings it forward, the next minimizes it (back again is the compositor's: fgelev-vm.py)" || fail "the clicks did: $did"
+grep -qE '^(ACTIVATE|MINIMIZE)' "$T/commands" 2>/dev/null && fail "the compositor was asked: $(grep -E '^(ACTIVATE|MINIMIZE)' "$T/commands" | tr '\n' '|')" || pass "and the compositor is not asked to"
 
 echo
 [ "$RC" -eq 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
