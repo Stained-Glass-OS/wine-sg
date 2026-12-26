@@ -1347,7 +1347,7 @@ test-cwdref:
 	WINE=$(PREFIX)/bin/wine test/cwdref-gate.sh
 
 # a Linux program has the environment the Windows one that starts it gives (8978)
-.PHONY: test-fmtname test-raise test-noact
+.PHONY: test-fmtname test-raise test-noact test-repic
 # clipboard formats' names (8992); a window raised again (8993); a click on a window that is not activated (8994)
 test-fmtname:
 	WINE=$(PREFIX)/bin/wine test/fmtname-gate.sh
@@ -1357,6 +1357,10 @@ test-raise:
 
 test-noact:
 	WINE=$(PREFIX)/bin/wine test/noact-gate.sh
+
+# a new rich edit control and pictures (8959)
+test-repic:
+	WINE=$(PREFIX)/bin/wine test/repic-gate.sh
 
 .PHONY: test-linkname test-contty
 # the final path of a file opened through a link (8979); a shell in a pseudo console (8991)
