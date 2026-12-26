@@ -1346,6 +1346,11 @@ test-rootupgrade-vm:
 test-cwdref:
 	WINE=$(PREFIX)/bin/wine test/cwdref-gate.sh
 
+# a Linux program has the environment the Windows one that starts it gives (8978)
+.PHONY: test-childenv
+test-childenv:
+	WINE=$(PREFIX)/bin/wine test/childenv-gate.sh
+
 # DeleteFile on a file a program has mapped, or only has open (8975)
 .PHONY: test-delopen
 test-delopen:
