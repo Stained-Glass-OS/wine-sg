@@ -8,7 +8,11 @@
 # goes to sg-netctl on standard input, never its command line), read the
 # status and hang up; rasdial prints Windows' answers and exit codes.
 #
+# The files the password goes over in, and the answer comes back in, are their
+# owner's alone (8974): in TEMP, and in /tmp when TEMP cannot be written.
+#
 #   WINE=/opt/wine-sg/bin/wine test/rasdial-gate.sh
+# Mutant: SG_MUTANT_NET_FILE_OPEN (include/wine/sgnetctl.h).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -32,6 +36,7 @@ trap cleanup EXIT INT TERM
 "$MINGW" -O2 -o "$T/rasdial-probe.exe" "$HERE/rasdial-probe.c" -lrasapi32 || { fail "probe did not build"; exit 1; }
 cat > "$T/fake-netctl" <<'FAKE'
 #!/bin/sh
+printf '%s in %s %s out %s %s\n' "$2" "$(stat -L -c %a /proc/$$/fd/0)" "$(readlink /proc/$$/fd/0)" "$(stat -L -c %a /proc/$$/fd/1)" "$(readlink /proc/$$/fd/1)" >> "$FAKE_LOG.modes"
 { printf 'CALL'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >> "$FAKE_LOG"
 [ "$1" = vpn ] || { echo "ERROR invalid unknown command"; exit 2; }
 state() { [ -f "$FAKE_STATE.$1" ] && echo connected || echo disconnected; }
@@ -98,5 +103,21 @@ run rasdial /disconnect
 printf '%s' "$calls" | grep -q 'CALL \[vpn\] \[disconnect\] \[2222-bbbb\]' && pass "rasdial /DISCONNECT hangs up the rest" || fail "disconnect all: $calls"
 run rasdial
 case "$out" in *"No connections"*) pass "and nothing is left connected" ;; *) fail "after: $out" ;; esac
+
+
+# whose the password's file is, with no umask to help (8974)
+files() { # WHERE PATTERN
+    rm -f "$T/calls.modes"
+    (umask 0; run rasdial Branch me right)
+    m=$(grep '^connect in' "$T/calls.modes" 2>/dev/null)
+    case "$m" in "connect in 600 "$2" out 600 "$2) pass "$1: the password's file and the answer's are 0600" ;; *) fail "$1: $m" ;; esac
+    grep -qxF 'STDIN [right]' "$T/calls" && pass "$1: and the password arrives" || fail "$1: $(cat "$T/calls")"
+    run rasdial Branch /DISCONNECT
+}
+files "in TEMP" "$T/*/sgn*.tmp*"
+for v in TEMP TMP; do "$WINE" reg add 'HKCU\Environment' /v $v /t REG_SZ /d 'Z:\sys\kernel' /f >/dev/null 2>&1; done
+files "TEMP cannot be written, so in /tmp" "/tmp/sgn*.tmp*"
+left=$(find /tmp -maxdepth 1 -user "$(id -un)" -name 'sgn*-*-*.tmp' 2>/dev/null)
+[ -z "$left" ] && pass "and none is left behind" || fail "left behind: $left"
 
 exit $RC
