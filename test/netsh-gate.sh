@@ -11,6 +11,7 @@
 #   it does not know still succeed quietly, as before.
 #
 #   WINE=/opt/wine-sg/bin/wine test/netsh-gate.sh
+# Mutant: SG_MUTANT_TEMPFILE_NAME_ANYWAY (8973).
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
@@ -97,6 +98,18 @@ case "$out" in *"requires elevation"*) [ $code = 1 ] && pass "a refusal reads as
 # (advfirewall is the firewall's now: test/fwnetsh-gate.sh)
 run netsh http add urlacl url=http://+:8080/ user=Everyone
 [ $code = 0 ] && [ -z "$calls" ] && pass "commands netsh does not know still succeed quietly" || fail "http add urlacl ($code): $calls"
+
+# a TEMP nobody can write to, not root either (sysfs): GetTempFileName says so, and the commands
+# use /tmp (wine-sg 8973; on every new machine TEMP was SYSTEM's own folder, ledger i1852)
+for v in TEMP TMP; do "$WINE" reg add 'HKCU\Environment' /v $v /t REG_SZ /d 'Z:\sys\kernel' /f >/dev/null 2>&1; done
+run C:\\nativeio-probe.exe tempfile 'Z:\sys\kernel'
+case "$out" in "tempfile 0 error 0") fail "GetTempFileName gives no reason: $out" ;; "tempfile 0 error "*) pass "GetTempFileName in a folder that cannot be written returns 0 and the reason ($out)" ;;
+    *) fail "GetTempFileName in a folder that cannot be written: $out" ;; esac
+run ipconfig /renew
+if printf '%s' "$calls" | grep -q 'CALL \[renew\] \[eth0\]' && ! printf '%s' "$out" | grep -q 'did not answer'; then pass "ipconfig /renew works with a TEMP that cannot be written"
+else fail "ipconfig /renew with a TEMP that cannot be written: $calls / $out"; fi
+run netsh interface ip show config
+case "$out" in *'Configuration for interface "eth0"'*) pass "and netsh" ;; *) fail "netsh with a TEMP that cannot be written: $out" ;; esac
 
 [ $RC = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $RC
