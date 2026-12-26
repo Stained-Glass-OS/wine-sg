@@ -1346,6 +1346,11 @@ test-rootupgrade-vm:
 test-cwdref:
 	WINE=$(PREFIX)/bin/wine test/cwdref-gate.sh
 
+# DeleteFile on a file a program has mapped, or only has open (8975)
+.PHONY: test-delopen
+test-delopen:
+	WINE=$(PREFIX)/bin/wine test/delopen-gate.sh
+
 # a multi-threaded Direct2D factory's context is one thread's at a time (8968; Xvfb; DXVK= for DXVK's d3d11 too)
 test-d2dthreads:
 	WINE=$(PREFIX)/bin/wine test/d2dthreads-gate.sh
