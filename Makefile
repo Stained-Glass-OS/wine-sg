@@ -1375,7 +1375,7 @@ test-tabelev:
 test-alttabquick:
 	WINE=$(PREFIX)/bin/wine test/alttabquick-gate.sh
 
-.PHONY: test-fmtname test-raise test-noact test-repic
+.PHONY: test-fmtname test-raise test-noact test-repic test-fglinux
 # clipboard formats' names (8992); a window raised again (8993); a click on a window that is not activated (8994)
 test-fmtname:
 	WINE=$(PREFIX)/bin/wine test/fmtname-gate.sh
@@ -1389,6 +1389,10 @@ test-noact:
 # a new rich edit control and pictures (8959)
 test-repic:
 	WINE=$(PREFIX)/bin/wine test/repic-gate.sh
+
+# a Linux program started from a program in front (8958)
+test-fglinux:
+	WINE=$(PREFIX)/bin/wine test/fglinux-gate.sh
 
 .PHONY: test-linkname test-contty
 # the final path of a file opened through a link (8979); a shell in a pseudo console (8991)
