@@ -1,0 +1,329 @@
+From: Stained Glass OS <ke7oxh@gmail.com>
+Subject: ntdll, server: file owners for a program in a user namespace
+
+In a user namespace a process sees every file's owner through that namespace's id map. In a
+view made by sg-ns (the user mapped to themselves, nothing else) root and every other account
+read as the overflow id; under any other map the values can be anything. So "whose is this?"
+and "is this root's?" cannot be answered by stat() from inside one.
+
+The rule: outside a user namespace nothing changes. Inside one, the owner of a file is what
+the Wine server says, for a descriptor the client itself holds and sends (O_PATH is enough:
+what stat needs). The server only calls fstat() on that descriptor: it looks up no path and uses
+no right of its own, so the client learns nothing about a file it could not reach itself. The
+server also says whether it is itself in the initial user namespace; an answer from a server
+that is under a map is not taken.
+
+It fails closed: where the owner cannot be learned (no server yet, an older server, a server
+under a map) a caller that decides trust from the owner decides against. Only the
+informational FileStatLxInformation keeps the local value then.
+
+Callers changed: NtQueryInformationFile/NtQueryInformationByName (FileStatLxInformation), the
+security descriptor's owner and group, and SG Defender's "Wine's own installed files, root's,
+in folders that are root's" test (sgdefender.c), which takes the owner from the server too.
+
+New server request: sg_get_fd_owner (protocol change).
+
+Gates: test/viewowner-gate.sh, test/viewdefender-gate.sh. Mutant: SG_MUTANT_VIEW_OWNER_LOCAL.
+
+diff -urN a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+--- a/dlls/ntdll/unix/file.c	2026-12-28 20:15:43.103475488 -0800
++++ b/dlls/ntdll/unix/file.c	2026-12-29 01:47:57.164145758 -0800
+@@ -1496,6 +1496,104 @@
+ #endif
+ }
+ 
++/* Stained Glass OS (views).
++ *
++ * A process in a user namespace sees every owner through that namespace's id map. In a view
++ * (sg-ns) the map holds the user and nothing else, so root, SYSTEM and every other account read as
++ * the overflow id. With a map of the user's own making ("unshare -r") the user's own files read as
++ * root's. Either way "whose is this?" and "is this root's?" cannot be answered from in here, and the
++ * second kind of map makes a wrong answer look right. So the question is decided by the namespace,
++ * never by the value: only in the initial user namespace (both maps the identity over the whole
++ * range) is a local stat() believed. Anywhere else the server is asked for every owner, and both
++ * ids are the server's.
++ *
++ * The server is sent the open descriptor and says what fstat() shows in its own user namespace. It
++ * also says whether that is the initial one: a server that is itself under a map knows no better
++ * than we do, and its answer is not taken. */
++static BOOL sg_ids_are_real(void)
++{
++    static int real = -1;
++    static const char * const maps[] = { "/proc/self/uid_map", "/proc/self/gid_map" };
++    unsigned int i;
++
++    if (real != -1) return real;
++    real = 1;
++    for (i = 0; i < 2; i++)
++    {
++        unsigned int inside, outside, count;
++        char buf[128];
++        int fd = open( maps[i], O_RDONLY | O_CLOEXEC );
++        ssize_t n = fd == -1 ? -1 : read( fd, buf, sizeof(buf) - 1 );
++
++        if (fd != -1) close( fd );
++        if (n <= 0) { real = 0; break; }  /* cannot tell: not believed */
++        buf[n] = 0;
++        /* one line, nothing after it */
++        if (sscanf( buf, "%u %u %u", &inside, &outside, &count ) != 3 || inside || outside ||
++            count != 4294967295u || strchr( buf, '\n' ) != buf + n - 1)
++        {
++            real = 0;
++            break;
++        }
++    }
++    return real;
++}
++
++static uid_t sg_self_uid = (uid_t)-1;  /* our uid as the server has it; nobody's until it said */
++
++/* Puts the owner and group as they are outside into st. FALSE: they could not be learned (a server
++ * without the request, or one that is under a map itself) and st is as stat() left it. A caller
++ * that decides trust from the owner must then decide against. */
++BOOL sg_real_owner( int fd, struct stat *st )
++{
++    BOOL ret = FALSE;
++
++#ifdef SG_MUTANT_VIEW_OWNER_LOCAL
++    return TRUE;  /* what stat() said, as before */
++#endif
++    if (sg_ids_are_real()) return TRUE;
++    if (!sg_server_ready()) return FALSE;  /* before the connection: nobody to ask, nothing known */
++
++    wine_server_send_fd( fd );
++    SERVER_START_REQ( sg_get_fd_owner )
++    {
++        req->fd = fd;
++        if (!wine_server_call( req ) && reply->real)
++        {
++            st->st_uid = reply->uid;
++            st->st_gid = reply->gid;
++            sg_self_uid = reply->self;
++            ret = TRUE;
++        }
++    }
++    SERVER_END_REQ;
++    return ret;
++}
++
++/* Our own uid in the terms sg_real_owner() answers in: to compare with an owner it gave. */
++uid_t sg_real_self_uid(void)
++{
++    return sg_ids_are_real() ? getuid() : sg_self_uid;
++}
++
++/* stat() or lstat() with the owner as it is outside. -1 also when the owner could not be learned.
++ * The file is opened with O_PATH, which needs what stat() needs (search permission on the way) and
++ * no right on the file itself. */
++int sg_real_stat( const char *path, struct stat *st, int nofollow )
++{
++    int fd, ret = -1;
++
++    if (sg_ids_are_real()) return nofollow ? lstat( path, st ) : stat( path, st );
++    if ((fd = open( path, O_PATH | O_CLOEXEC | (nofollow ? O_NOFOLLOW : 0) )) == -1) return -1;
++    if (!fstat( fd, st ))
++    {
++        if (sg_real_owner( fd, st )) ret = 0;
++        else errno = EACCES;
++    }
++    close( fd );
++    return ret;
++}
++
+ static int fd_get_file_info( HANDLE handle, int fd, unsigned int options,
+                              struct stat *st, ULONG *attr, ULONG *reparse_tag )
+ {
+@@ -6083,6 +6181,8 @@
+             info->NumberOfLinks  = std.NumberOfLinks;
+             info->EffectiveAccess = FILE_ALL_ACCESS;
+             info->LxFlags = LX_FILE_METADATA_HAS_UID | LX_FILE_METADATA_HAS_GID | LX_FILE_METADATA_HAS_MODE;
++            /* the owner as the server's user namespace has it; if it cannot be learned, ours */
++            sg_real_owner( fd, &st );
+             info->LxUid  = st.st_uid;
+             info->LxGid  = st.st_gid;
+             info->LxMode = st.st_mode;
+diff -urN a/dlls/ntdll/unix/server.c b/dlls/ntdll/unix/server.c
+--- a/dlls/ntdll/unix/server.c	2026-12-28 20:22:45.135877800 -0800
++++ b/dlls/ntdll/unix/server.c	2026-12-28 20:22:45.143877732 -0800
+@@ -101,6 +101,12 @@
+ 
+ sigset_t server_block_set;  /* signals to block during server calls */
+ static int fd_socket = -1;  /* socket to exchange file descriptors with the server */
++
++/* Stained Glass OS (views): can the server be asked yet? (file.c, sg_real_owner) */
++BOOL sg_server_ready(void)
++{
++    return fd_socket != -1;
++}
+ /* the server has not yet answered this process's first request (patches/sg/9200) */
+ static BOOL server_starting;
+ static int initial_cwd = -1;
+diff -urN a/dlls/ntdll/unix/sgdefender.c b/dlls/ntdll/unix/sgdefender.c
+--- a/dlls/ntdll/unix/sgdefender.c	2026-12-28 20:15:43.107475455 -0800
++++ b/dlls/ntdll/unix/sgdefender.c	2026-12-28 20:21:59.644265546 -0800
+@@ -88,7 +88,9 @@
+     while ((p = strrchr( dir, '/' )))
+     {
+         if (p == dir) p[1] = 0; else *p = 0;
+-        if (lstat( dir, &st ) || !S_ISDIR( st.st_mode ) || st.st_uid || (st.st_mode & (S_IWGRP | S_IWOTH)))
++        /* root's as root is outside this process's user namespace; an owner that cannot be learned
++         * is not root's (file.c, sg_real_stat) */
++        if (sg_real_stat( dir, &st, 1 ) || !S_ISDIR( st.st_mode ) || st.st_uid || (st.st_mode & (S_IWGRP | S_IWOTH)))
+             return FALSE;
+         if (p == dir) return TRUE;
+     }
+@@ -98,7 +100,8 @@
+ /* Wine's own files: what the running Wine was installed with (lib/wine above
+  * ntdll.so), root's, writable by root alone, in folders root's alone -- as
+  * Windows trusts its catalog-signed system files and Defender does not make
+- * them wait. Scans still look at them. */
++ * them wait. Scans still look at them.
++ * st must come from sg_real_stat() or have been through sg_real_owner(): its owner decides. */
+ static BOOL is_wine_own( const char *path, const struct stat *st )
+ {
+     static char libdir[PATH_MAX];
+@@ -131,7 +134,7 @@
+     }
+     /* a build tree: its own objects (a developer's, made with their umask) */
+     if (build_dir && !strncmp( path, build_dir, strlen( build_dir ) ) && path[strlen( build_dir )] == '/' &&
+-        (st->st_uid == getuid() || !st->st_uid)) return TRUE;
++        (st->st_uid == sg_real_self_uid() || !st->st_uid)) return TRUE;
+     if (!libdir[0] || st->st_uid || (st->st_mode & (S_IWGRP | S_IWOTH)) || st->st_nlink != 1) return FALSE;
+     len = strlen( libdir );
+     return !strncmp( path, libdir, len ) && !strstr( path + len, "/../" ) && root_chain( path );
+@@ -163,16 +166,16 @@
+     {
+         /* an install (lib/wine/<arch>-windows/), and a build tree (dlls/<module>/<arch>-windows/) */
+         if (snprintf( name, sizeof(name), "%s/%s/%s", dll_paths[i], arch, lower ) < (int)sizeof(name) &&
+-            !stat( name, &st ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
++            !sg_real_stat( name, &st, 0 ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
+         if (snprintf( name, sizeof(name), "%s/%s/%s/%s", dll_paths[i], mod, arch, lower ) < (int)sizeof(name) &&
+-            !stat( name, &st ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
++            !sg_real_stat( name, &st, 0 ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
+     }
+     if (build_dir)      /* a build tree's own: dlls/<module>/<arch>-windows/, programs/<module>/... */
+     {
+         if (snprintf( name, sizeof(name), "%s/dlls/%s/%s/%s", build_dir, mod, arch, lower ) < (int)sizeof(name) &&
+-            !stat( name, &st ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
++            !sg_real_stat( name, &st, 0 ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
+         if (snprintf( name, sizeof(name), "%s/programs/%s/%s/%s", build_dir, mod, arch, lower ) < (int)sizeof(name) &&
+-            !stat( name, &st ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
++            !sg_real_stat( name, &st, 0 ) && S_ISREG( st.st_mode ) && is_wine_own( name, &st )) return TRUE;
+     }
+     return FALSE;
+ }
+@@ -291,7 +294,8 @@
+     snprintf( proc, sizeof(proc), "/proc/self/fd/%d", fd );
+     if ((len = readlink( proc, path, sizeof(path) - 1 )) <= 0) len = 0;
+     path[len] = 0;
+-    if (kind == 0 && path[0] == '/' && is_wine_own( path, &st )) return STATUS_SUCCESS;
++    /* st's owner is what is_wine_own() trusts by: taken from outside, or not trusted at all */
++    if (kind == 0 && path[0] == '/' && sg_real_owner( fd, &st ) && is_wine_own( path, &st )) return STATUS_SUCCESS;
+ #ifndef SG_MUTANT_DEFENDER_SCAN_FAKES
+     if (kind == 0 && wine_builtin && path[0] == '/' && builtin_replaces( path, machine )) return STATUS_SUCCESS;
+ #endif
+diff -urN a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+--- a/dlls/ntdll/unix/unix_private.h	2026-12-28 20:15:43.111475422 -0800
++++ b/dlls/ntdll/unix/unix_private.h	2026-12-28 22:43:43.835000518 -0800
+@@ -433,6 +433,13 @@
+ extern NTSTATUS unixcall_wine_server_fd_to_handle( void *args );
+ extern NTSTATUS unixcall_wine_server_handle_to_fd( void *args );
+ extern NTSTATUS unixcall_wine_spawnvp( void *args );
++/* Stained Glass OS (views): owners as they are outside this process's user namespace (file.c) */
++struct stat;
++extern BOOL sg_server_ready(void);
++extern BOOL sg_real_owner( int fd, struct stat *st );
++extern int sg_real_stat( const char *path, struct stat *st, int nofollow );
++extern uid_t sg_real_self_uid(void);
++
+ /* Stained Glass OS: SG Defender's on-execute check (sgdefender.c) */
+ extern NTSTATUS sg_defender_check_fd( int fd, unsigned int kind );
+ extern NTSTATUS sg_defender_check_handle( HANDLE file, unsigned int kind );
+diff -urN a/server/file.c b/server/file.c
+--- a/server/file.c	2026-12-28 20:15:43.099475523 -0800
++++ b/server/file.c	2026-12-28 20:21:59.644265546 -0800
+@@ -1099,6 +1099,61 @@
+     }
+ }
+ 
++/* Stained Glass OS: is this process in the initial user namespace? There, and only there, both id
++ * maps are the identity over the whole range ("0 0 4294967295"). */
++static int sg_ids_are_real(void)
++{
++    static int real = -1;
++    static const char * const maps[] = { "/proc/self/uid_map", "/proc/self/gid_map" };
++    unsigned int i;
++
++    if (real != -1) return real;
++    real = 1;
++    for (i = 0; i < 2; i++)
++    {
++        unsigned int inside, outside, count;
++        char buf[128];
++        int fd = open( maps[i], O_RDONLY | O_CLOEXEC );
++        ssize_t n = fd == -1 ? -1 : read( fd, buf, sizeof(buf) - 1 );
++
++        if (fd != -1) close( fd );
++        if (n <= 0) { real = 0; break; }
++        buf[n] = 0;
++        /* one line, nothing after it */
++        if (sscanf( buf, "%u %u %u", &inside, &outside, &count ) != 3 || inside || outside ||
++            count != 4294967295u || strchr( buf, '\n' ) != buf + n - 1)
++        {
++            real = 0;
++            break;
++        }
++    }
++    return real;
++}
++
++/* Stained Glass OS: who owns a file the client has open (see protocol.def). Only fstat() on the
++ * descriptor the client sent: no path is looked up here, so nothing the client could not reach
++ * itself is examined, and no right of this process is used. */
++DECL_HANDLER(sg_get_fd_owner)
++{
++    struct stat st;
++    int fd;
++
++    if ((fd = thread_get_inflight_fd( current, req->fd )) == -1)
++    {
++        set_error( STATUS_INVALID_HANDLE );
++        return;
++    }
++    if (fstat( fd, &st ) == -1) file_set_error();
++    else
++    {
++        reply->uid  = st.st_uid;
++        reply->gid  = st.st_gid;
++        reply->self = current->process->peer_uid;
++        reply->real = sg_ids_are_real();
++    }
++    close( fd );
++}
++
+ /* lock a region of a file */
+ DECL_HANDLER(lock_file)
+ {
+diff -urN a/server/protocol.def b/server/protocol.def
+--- a/server/protocol.def	2026-12-28 20:15:43.095475558 -0800
++++ b/server/protocol.def	2026-12-28 20:21:59.640265580 -0800
+@@ -4834,3 +4834,19 @@
+ @REPLY
+     VARARG(name,unicode_str);   /* the file's NT name */
+ @END
++
++
++/* Stained Glass OS: the Unix owner and group of a file the caller has open, in the server's user
++ * namespace, and the caller's own uid there. A program in a view (sg-ns) or in any other user
++ * namespace sees ids through that namespace's map: other accounts as the overflow id, or -- with a
++ * map of its own making -- its own files as root's. The caller sends the descriptor, so the answer
++ * is about a file it could open itself and is what its own stat() would say in the server's
++ * namespace: nothing else is told. */
++@REQ(sg_get_fd_owner)
++    int          fd;            /* file descriptor on the client side */
++@REPLY
++    unsigned int uid;           /* st_uid */
++    unsigned int gid;           /* st_gid */
++    unsigned int self;          /* the caller's uid (its socket credentials) */
++    int          real;          /* is the server in the initial user namespace? if not, its ids are a map's too */
++@END
