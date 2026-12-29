@@ -1375,7 +1375,7 @@ test-tabelev:
 test-alttabquick:
 	WINE=$(PREFIX)/bin/wine test/alttabquick-gate.sh
 
-.PHONY: test-fmtname test-raise test-noact test-repic test-fglinux test-adminlinux test-adminlinuxsay
+.PHONY: test-fmtname test-raise test-noact test-repic test-fglinux test-adminlinux test-adminlinuxsay test-linespacing
 # clipboard formats' names (8992); a window raised again (8993); a click on a window that is not activated (8994)
 test-fmtname:
 	WINE=$(PREFIX)/bin/wine test/fmtname-gate.sh
@@ -1393,6 +1393,10 @@ test-repic:
 # a Linux program started from a program in front (8958)
 test-fglinux:
 	WINE=$(PREFIX)/bin/wine test/fglinux-gate.sh
+
+# line spacing in a rich edit control (8956)
+test-linespacing:
+	WINE=$(PREFIX)/bin/wine test/linespacing-gate.sh
 
 # a Linux program started from an administrator's program (8957)
 test-adminlinux:
