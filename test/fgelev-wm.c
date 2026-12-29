@@ -1,11 +1,14 @@
 /* fgelev-wm: the compositor's part on an elevated program's display, for test/fgelev-gate.sh: a window manager
  * that maps what asks, gives the X focus to a new window that may have it and to the one that asks for it
  * (_NET_ACTIVE_WINDOW), and takes it away when the program yields it (_SG_YIELD). Prints "MAP window decides=N time=N",
- * "ACTIVE window", "YIELD". "fgelev-wm lost": takes it away once, as when the person goes to a session window. */
+ * "ACTIVE window", "YIELD". "fgelev-wm lost": takes it away once, as when the person goes to a session window;
+ * "fgelev-wm to WINDOW": gives it to that one; "fgelev-wm grab": grabs the keyboard for a moment, as a menu does. */
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
 #include <X11/Xutil.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 static Display *d;
 static int ignore( Display *x, XErrorEvent *e ) { (void)x; (void)e; return 0; }
@@ -30,8 +33,14 @@ int main( int argc, char **argv )
 {
     Atom supported[2]; XEvent e;
     if (!(d = XOpenDisplay( NULL ))) return 1;
-    (void)argv;
-    if (argc > 1) { focus( None ); return 0; }
+    if (argc > 1 && argv[1][0] == 'g')
+    {
+        XGrabKeyboard( d, DefaultRootWindow( d ), False, GrabModeAsync, GrabModeAsync, CurrentTime );
+        XSync( d, False ); usleep( 500000 );
+        XUngrabKeyboard( d, CurrentTime ); XSync( d, False );
+        return 0;
+    }
+    if (argc > 1) { focus( argc > 2 ? strtoul( argv[2], NULL, 0 ) : None ); return 0; }
     setvbuf( stdout, NULL, _IOLBF, 0 );
     XSetErrorHandler( ignore );
     supported[0] = atom( "_NET_ACTIVE_WINDOW" ); supported[1] = atom( "_NET_WM_STATE" );

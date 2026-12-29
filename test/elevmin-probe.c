@@ -2,7 +2,7 @@
  * WinSta0\sg-elevated-3, where sg-elevated-run puts an elevated program's.
  * Prints "xwin=<id>", the X window the taskbar names it by (its own if
  * the driver gave it none), then "front" and "minimized" as it gets so, and
- * stays for a minute. */
+ * stays until the gate ends (at most 280 s: with a minute, a busy machine clicked where its button had been). */
 #include <windows.h>
 #include <stdio.h>
 
@@ -22,7 +22,7 @@ int wmain(void)
         SetPropW(hwnd, L"__wine_x11_whole_window", (HANDLE)(xwin = 777));
     printf("xwin=%Iu\n", xwin);
     fflush(stdout);
-    for (end = GetTickCount() + 60000; GetTickCount() < end; Sleep(50))
+    for (end = GetTickCount() + 280000; GetTickCount() < end; Sleep(50))
     {
         static BOOL front, small;
         while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);

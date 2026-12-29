@@ -2,9 +2,13 @@
  *   fgelev-probe win NAME X Y [topmost]   a window titled NAME with an edit box, until closed. Commands come in
  *                    C:\NAME.cmd (deleted when taken), answers go to C:\NAME.out, a line each:
  *                    "setfg" SetForegroundWindow on itself; "setfg HWND" on that window; "text"; "new" another window; "slow" too, then busy for 6 s;
+ *                    "caption": whether its title bar was last told to be an active one's (WM_NCACTIVATE);
+ *                    "full": opens a full-screen window with a title bar of its own drawing; "told": how often that one
+ *                    was told WM_NCACTIVATE, sized, and told of a display mode since the last "told", and its state;
  *                    "own HWND": brings that window forward from desktops of its own making (own_thread): for each way,
  *                    whether its window there came in front, then whether HWND did; "minimize"; "close"; "raw HWND INTERNAL FLAGS" the server request itself, as no win32u sends it:
  *                    "refused=N done=N" (FGELEV_REQ: set_foreground_window's number in this server's protocol)
+ *   fgelev-probe front   the foreground window's class
  *   fgelev-probe hold    makes the desktop "SHELL" before the shell comes (hold_shell)
  *   fgelev-probe list    the windows of this desktop and of the sg-elevated-* ones: "DESKTOP HWND XWINDOW flash=N TITLE"
  */
@@ -12,6 +16,10 @@
 #include <stdio.h>
 
 static HWND edit;
+static int caption;
+/* "full": a window of the screen's size that draws its own title bar, as games and browsers do */
+static HWND full;
+static int full_told, full_sized, full_mode;
 
 /* wine_server_call's argument, laid out by hand: the request (64 bytes at most), then what goes with it */
 static void raw_request( HWND hwnd, int internal, unsigned int flags, char *text )
@@ -124,10 +132,20 @@ static int hold_shell(void)
     return 0;
 }
 
+static LRESULT CALLBACK full_proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
+{
+    if (msg == WM_NCACTIVATE) { full_told++; caption = wp != 0; return TRUE; }
+    if (msg == WM_SIZE) full_sized++;
+    if (msg == WM_DISPLAYCHANGE) full_mode++;
+    if (msg == WM_NCCALCSIZE || msg == WM_NCPAINT) return 0;
+    return DefWindowProcA( hwnd, msg, wp, lp );
+}
+
 static LRESULT CALLBACK proc( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp )
 {
     if (msg == WM_CREATE) edit = CreateWindowA( "EDIT", "", WS_CHILD | WS_VISIBLE | WS_BORDER | ES_AUTOHSCROLL,
                                                 10, 10, 300, 24, hwnd, (HMENU)1, NULL, NULL );
+    if (msg == WM_NCACTIVATE && (hwnd == GetParent( edit ) || !edit)) caption = wp != 0;
     if (msg == WM_SETFOCUS) { SetFocus( edit ); return 0; }
     if (msg == WM_DESTROY) { PostQuitMessage( 0 ); return 0; }
     return DefWindowProcA( hwnd, msg, wp, lp );
@@ -169,6 +187,13 @@ int main( int argc, char **argv )
         EnumDesktopsW( GetProcessWindowStation(), list_desktop, 0 );
         return 0;
     }
+    if (argc > 1 && !strcmp( argv[1], "front" ))
+    {
+        char name[64] = "none";
+        GetClassNameA( GetForegroundWindow(), name, sizeof(name) );
+        printf( "%s\n", name );
+        return 0;
+    }
     if (argc > 1 && !strcmp( argv[1], "hold" )) return hold_shell();
     if (argc > 2 && !strcmp( argv[1], "try" )) return SetForegroundWindow( (HWND)(ULONG_PTR)strtoul( argv[2], NULL, 16 ) );
     if (argc < 5) return 1;
@@ -202,6 +227,24 @@ int main( int argc, char **argv )
                 sprintf( text, "%d", SetForegroundWindow( slow ) );
                 Sleep( 6000 );
             }
+            else if (!strncmp( line, "full", 4 ))
+            {
+                WNDCLASSA fc = { 0, full_proc, 0, 0, wc.hInstance, 0, 0, (HBRUSH)(COLOR_WINDOW + 1), 0, "FgElevFull" };
+                RegisterClassA( &fc );
+                full = CreateWindowA( "FgElevFull", "full", WS_POPUP | WS_CAPTION | WS_VISIBLE, 0, 0, GetSystemMetrics( SM_CXSCREEN ),
+                                      GetSystemMetrics( SM_CYSCREEN ), NULL, NULL, wc.hInstance, NULL );
+                sprintf( text, "%d", SetForegroundWindow( full ) );
+            }
+            else if (!strncmp( line, "told", 4 ))   /* since the last "told" */
+            {
+                RECT r;
+                GetWindowRect( full, &r );
+                sprintf( text, "told=%d active=%d sized=%d mode=%d iconic=%d %dx%d front=%d", full_told, caption, full_sized, full_mode,
+                         IsIconic( full ), (int)(r.right - r.left), (int)(r.bottom - r.top), GetForegroundWindow() == full );
+                full_told = full_sized = full_mode = 0;
+            }
+            else if (!strncmp( line, "caption", 7 ))
+                sprintf( text, "%d", caption );
             else if (!strncmp( line, "own ", 4 )) own_desktop( (HWND)(ULONG_PTR)strtoul( line + 4, NULL, 16 ), text );
             else if (!strncmp( line, "minimize", 8 )) sprintf( text, "%d", ShowWindow( hwnd, SW_MINIMIZE ) );
             else if (!strncmp( line, "raw ", 4 ))

@@ -12,7 +12,7 @@ person signed in answers the consent prompt with Alt+Y. Rows:
   - the taskbar's button brings it forward, minimizes it and brings it back
   - Alt+Tab from it and back to it, Win+E and the Windows key from it
   - a desktop the person made under an elevated program's name is not one
-Mutants: SG_MUTANT_FG_NO_CONSENT_GRANT, SG_MUTANT_ELEVATED_BY_NAME (server), SG_MUTANT_ALTTAB_NO_ELEVATED (explorer), SG_MUTANT_ALT_UNSEEN and
+Mutants: SG_MUTANT_FG_NO_CONSENT_GRANT, SG_MUTANT_ELEVATED_BY_NAME (server), SG_MUTANT_ALTTAB_NO_ELEVATED, SG_MUTANT_TAB_ELEVATED_LAST, SG_MUTANT_TAB_STALE, SG_MUTANT_MINIMIZED_LEAVES_NONE (explorer), SG_MUTANT_ALT_UNSEEN and
 SG_MUTANT_COMMANDS_OPEN (sg-compositor)."""
 import json, os, socket, subprocess, sys, tempfile, time
 
@@ -82,6 +82,9 @@ for exe in ('fgelev-runas.exe', 'fgelev-probe.exe'):
     there = '/var/lib/stained-glass/prefix/drive_c/users/Public/' + exe
     subprocess.run(ssh + ['cat > %s; chmod 755 %s' % (there, there)], input=open(tmp + '/' + exe, 'rb').read())
 
+def probe(name, x, y, station=''):
+    user('as env FGELEV_DIR="C:\\\\users\\\\Public" %s setsid nohup wine C:\\\\users\\\\Public\\\\fgelev-probe.exe win %s %d %d >/dev/null 2>&1 &'
+         % ("SG_WINSTATION='WinSta0\\sg-elevated-99'" if station else '', name, x, y)); time.sleep(6)
 a = consent('notepad.exe')
 say(a is not None and front() == a, 'a program just consented to comes in front with the keyboard (display %s)' % a)
 if a is None: sys.exit(1)
@@ -99,18 +102,33 @@ for x in (250, 470, 690):
     if front() != a: vm.click(x, 1060); time.sleep(2); bar = x if front() == a else bar
 say(bar is not None, "the taskbar's button brings it forward")
 if bar:
+    # from the wallpaper: the taskbar is the session's active window then
+    vm.click(1600, 700); time.sleep(3); vm.click(bar, 1060); say(wait(lambda: front() == a), 'and from the wallpaper'); time.sleep(3)
     vm.click(bar, 1060); say(wait(lambda: any(w[0] == a and w[6] == 'minimized' for w in windows())), 'and minimizes it')
+    time.sleep(2); c = user('as wine C:\\\\users\\\\Public\\\\fgelev-probe.exe front 2>/dev/null').strip()
+    say(c == 'ExplorerWClass', 'File Explorer under it is the active window then (%s)' % c)
     vm.click(bar, 1060); say(wait(lambda: front() == a), 'and brings it back')
 time.sleep(2); vm.keys('alt', 'tab'); say(wait(lambda: front() is None, 4), 'Alt+Tab from it goes to the session window before it')
-order = [l for l in user('as /usr/libexec/stained-glass/sg-lockctl STACK').split('\n') if l.startswith('elevated') or (' shown' in l and 'topmost' not in l)]
-say(bool(order) and order[-1].startswith('session'), 'which comes over it')
+def session_top():
+    order = [l for l in user('as /usr/libexec/stained-glass/sg-lockctl STACK').split('\n') if l.startswith('elevated') or (' shown' in l and 'topmost' not in l)]
+    return bool(order) and order[-1].startswith('session')
+# (the switcher has the keyboard first; it closes a second later when it missed Alt's release)
+say(wait(session_top, 4), 'which comes over it')
 time.sleep(2); vm.keys('alt', 'tab'); say(wait(lambda: front() == a, 4), 'Alt+Tab goes back to it')
+# a second session window beside File Explorer: the one used last is still the next one, also before the taskbar has
+# read the compositor's list (at once: tabelev-gate.sh)
+probe('OwnThird', 1300, 650); vm.click(1400, 750)
+say(wait(lambda: front() is None), 'a second session window, clicked, takes the keyboard (%s)' % user('as wine C:\\\\users\\\\Public\\\\fgelev-probe.exe front 2>/dev/null').strip()); time.sleep(3)
+vm.keys('alt', 'tab'); say(wait(lambda: front() == a, 4), 'and Alt+Tab from it goes back to the administrator window, not to File Explorer')
+time.sleep(3); vm.keys('alt', 'tab'); left = wait(lambda: front() is None, 4); time.sleep(1.3); vm.keys('alt', 'tab')
+say(left and wait(lambda: front() == a, 4), 'and there and back within two seconds')
+# Alt held for seconds on the way to the third window: the switcher's keyboard is no visit to the session
+time.sleep(4); vm.key('alt', True); vm.keys('tab'); time.sleep(3); vm.keys('tab'); vm.key('alt', False); left = wait(lambda: front() is None, 4)
+time.sleep(4); vm.keys('alt', 'tab')
+say(left and wait(lambda: front() == a, 4), 'with Alt held for seconds and Tab twice, the third window comes; the administrator window is the last used still')
 b = consent('cmd.exe')
 say(b is not None and front() == b, "a console program consented to comes in front too, over another administrator's window (display %s)" % b)
 # a desktop of the person's own with an elevated program's name (CreateDesktop): their windows on it are theirs
-def probe(name, x, y, station=''):
-    user('as env FGELEV_DIR="C:\\\\users\\\\Public" %s setsid nohup wine C:\\\\users\\\\Public\\\\fgelev-probe.exe win %s %d %d >/dev/null 2>&1 &'
-         % ("SG_WINSTATION='WinSta0\\sg-elevated-99'" if station else '', name, x, y)); time.sleep(6)
 def ask(name, what):
     d = '/var/lib/stained-glass/prefix/drive_c/users/Public/' + name
     return user('as sh -c "rm -f %s.out; echo %s > %s.new; mv %s.new %s.cmd"; sleep 2; tail -1 %s.out' % (d, what, d, d, d, d)).strip()

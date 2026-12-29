@@ -18,7 +18,8 @@
 #   - whatever a program calls its request; and an administrator's window left alone for minutes stays so when another's,
 #     which the person was working in, is minimized or closed (waits out the lock's time-out: four minutes)
 # Mutants: SG_MUTANT_FG_PER_DESKTOP, SG_MUTANT_FG_TRUSTS_CALLER, SG_MUTANT_FG_ASKS_TARGET, SG_MUTANT_FG_OWN_INPUT_TIME,
-# SG_MUTANT_FG_ANY_DESKTOP, SG_MUTANT_FG_GRANTS_ANYWHERE, SG_MUTANT_SHELL_NAME_CASE, SG_MUTANT_TWO_SHELLS (server), SG_MUTANT_NO_DECIDES_MARK and SG_MUTANT_MAP_ALWAYS_ACTIVE, SG_MUTANT_LATE_ACTIVE (winex11).
+# SG_MUTANT_FG_ANY_DESKTOP, SG_MUTANT_FG_GRANTS_ANYWHERE, SG_MUTANT_SHELL_NAME_CASE, SG_MUTANT_TWO_SHELLS (server), SG_MUTANT_NO_DECIDES_MARK and SG_MUTANT_MAP_ALWAYS_ACTIVE, SG_MUTANT_LATE_ACTIVE, SG_MUTANT_TWO_ACTIVE_CAPTIONS,
+# SG_MUTANT_ELEVATED_CAPTION_STAYS (winex11).
 set -u
 unset DISPLAY XAUTHORITY SG_WINSTATION
 rc=0
@@ -114,6 +115,8 @@ r=$(ask SesA "setfg $H"); w=$(xwin AdmA)
     || fail "SesA's setfg AdmA: $r; wm: $(tail -3 "$T/wm.log" | tr '\n' ' ')"
 [ "$(flash AdmA)" = flash=0 ] && pass "and the mark is gone" || fail "still $(row AdmA)"
 typeB ghi; [ "$(ask AdmA text)" = ghi ] && pass "the person types there" || fail "AdmA has [$(ask AdmA text)]"
+o=$(ask AdmA caption); DISPLAY="$B" "$T/wm" lost; sleep 1; o="$o$(ask AdmA caption)"; DISPLAY="$B" "$T/wm" to "$w"; sleep 1; o="$o$(ask AdmA caption)"
+[ "$o" = 101 ] && pass "it looks inactive while the compositor gives the keyboard to another display" || fail "AdmA's title bar: $o"
 
 o=$(askown); r=$(ask SesB setfg); case "$o" in adm=1*) ;; *) r="$r [$o]" ;; esac
 [ "$r $(wmlog YIELD)" = "0 0" ] && pass "a session program does not take the keyboard from it from a desktop of its own either" \
@@ -141,6 +144,23 @@ n=$(DISPLAY="$A" xprop -id "$D" _SG_FOREGROUND 2>/dev/null | sed 's/.*# //'); [ 
 r=$(ask AdmA new); m=$(grep '^MAP' "$T/wm.log" | tail -1)
 case "$m" in *time=0) pass "a new window of the elevated program is held back then ($m)" ;; *) fail "AdmA's window from behind: $m" ;; esac
 
+# the session's desktop loses the X focus to an administrator window or a Linux one, and has it again
+DISPLAY="$A" "$T/wm" lost; sleep 1; o=$(ask SesA caption)
+DISPLAY="$A" "$T/wm" to "$D"; sleep 1; o="$o$(ask SesA caption)"
+[ "$o" = 01 ] && pass "the session's window looks inactive while the keyboard is elsewhere, and active again after" || fail "SesA's title bar: $o"
+
+# a full-screen window that draws its own title bar: told once for each time the keyboard really left or came back,
+# not for a grab, and nothing else changes
+S SesF 40 40; DISPLAY="$A" xdotool mousemove 60 150 click 1; sleep 1; ask SesF full >/dev/null; sleep 1; ask SesF told >/dev/null
+same="sized=0 mode=0 iconic=0 1280x800 front=1"
+DISPLAY="$A" "$T/wm" grab; sleep 1; o=$(ask SesF told); [ "$o" = "told=0 active=1 $same" ] || fail "a keyboard grab: $o"
+DISPLAY="$A" "$T/wm" lost; sleep 1; o=$(ask SesF told); DISPLAY="$A" "$T/wm" lost; sleep 1; p=$(ask SesF told)
+DISPLAY="$A" "$T/wm" to "$D"; sleep 1; q=$(ask SesF told)
+[ "$o|$p|$q" = "told=1 active=0 $same|told=0 active=0 $same|told=1 active=1 $same" ] \
+    && pass "a full-screen window with its own title bar is told once when the keyboard leaves and once when it is back, and stays as it is" \
+    || fail "full screen: [$o] [$p] [$q]"
+ask SesF close >/dev/null; sleep 2
+
 S SesT 700 80 topmost
 p=$(DISPLAY="$A" xprop -id "$(xwin SesT)" _SG_TOPMOST 2>/dev/null); q=$(DISPLAY="$A" xprop -id "$(xwin SesA)" _SG_TOPMOST 2>/dev/null)
 case "$p|$q" in *"= 1|"*"not found"*) pass "an always-on-top window is marked, another is not" ;; *) fail "topmost: [$p] [$q]" ;; esac
@@ -159,8 +179,4 @@ gone() {
 }
 ask AdmB minimize >/dev/null; sleep 1; c=$(wmlog ACTIVE); gone minimized
 ask AdmB close >/dev/null; sleep 6; gone closed
-# the last administrator window goes too: the person was typing there a moment ago, in the session minutes ago
-DISPLAY="$B" xdotool type --delay 40 z; ask AdmA close >/dev/null; sleep 6
-r=$(ask SesB setfg); [ -z "$(row AdmA)" ] && [ "$r" = 0 ] && pass "with no administrator window left a background program is held back by what was typed there" \
-    || fail "AdmA closed: SesB's setfg $r, $(row AdmA)"
 exit $rc

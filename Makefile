@@ -1347,6 +1347,34 @@ test-cwdref:
 	WINE=$(PREFIX)/bin/wine test/cwdref-gate.sh
 
 # a Linux program has the environment the Windows one that starts it gives (8978)
+.PHONY: test-npshare
+# Notepad's files on a share that does not answer (8996); needs sudo -n and unshare
+test-npshare:
+	WINE=$(PREFIX)/bin/wine test/npshare-gate.sh
+
+.PHONY: test-jumpshare test-jumpfg
+# Jump Lists with documents on such a share (8997); one opened from there comes to the front
+test-jumpshare:
+	WINE=$(PREFIX)/bin/wine test/jumpshare-gate.sh
+
+test-jumpfg:
+	WINE=$(PREFIX)/bin/wine test/jumpfg-gate.sh
+
+.PHONY: test-feshare
+# Quick access with folders and files on such a share (8998)
+test-feshare:
+	WINE=$(PREFIX)/bin/wine test/feshare-gate.sh
+
+.PHONY: test-tabelev
+# Alt+Tab's order with an administrator's window (8999)
+test-tabelev:
+	WINE=$(PREFIX)/bin/wine test/tabelev-gate.sh
+
+.PHONY: test-alttabquick
+# a short Alt+Tab beside a busy program (9005)
+test-alttabquick:
+	WINE=$(PREFIX)/bin/wine test/alttabquick-gate.sh
+
 .PHONY: test-fmtname test-raise test-noact test-repic
 # clipboard formats' names (8992); a window raised again (8993); a click on a window that is not activated (8994)
 test-fmtname:
