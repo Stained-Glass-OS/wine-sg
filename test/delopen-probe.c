@@ -29,6 +29,59 @@ static const char *read_file( const char *p )
 static int gone( const char *p ) { return GetFileAttributesA( p ) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND; }
 static BOOL del( const char *p ) { SetLastError( 0 ); return DeleteFileA( p ); }
 
+static DWORD open_error( const char *p, DWORD disposition )
+{
+    HANDLE f = CreateFileA( p, GENERIC_READ | GENERIC_WRITE, SHARE, NULL, disposition, 0, NULL );
+    if (f == INVALID_HANDLE_VALUE) return GetLastError();
+    CloseHandle( f ); return 0;
+}
+static BOOL mark( HANDLE f, BOOL on ) { FILE_DISPOSITION_INFO info = { on }; return SetFileInformationByHandle( f, FileDispositionInfo, &info, sizeof(info) ); }
+
+/* 8977: byte-range locks, and a name whose deletion is pending */
+static void pending(void)
+{
+    HANDLE f, g, h; const char *p, *q; OVERLAPPED at = { 0 }; BOOL ret;
+
+    p = path( "locked.db" ); put( p, "0123456789" );
+    f = CreateFileA( p, GENERIC_READ | GENERIC_WRITE, SHARE, NULL, OPEN_EXISTING, 0, NULL );
+    g = CreateFileA( p, GENERIC_READ | GENERIC_WRITE, SHARE, NULL, OPEN_EXISTING, 0, NULL );
+    check( LockFileEx( f, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 4, 0, &at ), "a range of an open file is locked" );
+    check( del( p ) && gone( p ), "deleted with a lock in it: the name is gone at once" );
+    check( put( p, "new" ), "and free for a new file" );
+    ret = LockFileEx( g, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 4, 0, &at );
+    check( !ret && GetLastError() == ERROR_LOCK_VIOLATION, "the lock still holds in the old one" );
+    check( UnlockFile( f, 0, 0, 4, 0 ), "it is unlocked" );
+    check( LockFileEx( g, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 4, 0, &at ), "and locked by the other" );
+    CloseHandle( f ); CloseHandle( g );
+    check( !strcmp( read_file( p ), "new" ), "the new one is there after the old one is closed" ); del( p );
+
+    p = path( "pending" ); q = path( "link" ); put( p, "data" );
+    check( CreateHardLinkA( q, p, NULL ), "a file with a second name" );
+    f = CreateFileA( p, GENERIC_READ | DELETE, SHARE, NULL, OPEN_EXISTING, 0, NULL );
+    g = CreateFileA( p, GENERIC_READ, SHARE, NULL, OPEN_EXISTING, 0, NULL );
+    check( mark( f, TRUE ), "marked for deletion" );
+    SetLastError( open_error( p, OPEN_EXISTING ) ); check( GetLastError() == ERROR_ACCESS_DENIED, "opening it: access denied" );
+    SetLastError( open_error( p, CREATE_ALWAYS ) ); check( GetLastError() == ERROR_ACCESS_DENIED, "writing a new one there: access denied" );
+    check( !strcmp( get( g ), "data" ), "it still has its data" );
+    ret = del( p ); check( !ret && GetLastError() == ERROR_ACCESS_DENIED, "deleting it again: access denied" );
+    SetLastError( open_error( q, OPEN_EXISTING ) ); check( !GetLastError(), "its other name opens" );
+    check( mark( f, FALSE ), "the mark taken back" );
+    SetLastError( open_error( p, OPEN_EXISTING ) ); check( !GetLastError(), "it opens again" );
+    mark( f, TRUE ); CloseHandle( f );
+    SetLastError( open_error( p, OPEN_EXISTING ) ); check( GetLastError() == ERROR_ACCESS_DENIED, "marked and closed, open elsewhere: access denied" );
+    SetLastError( open_error( q, OPEN_EXISTING ) ); check( !GetLastError(), "its other name opens still" );
+    CloseHandle( g ); check( gone( p ), "gone with the last handle" );
+    check( !strcmp( read_file( q ), "data" ), "the other name keeps the file" ); del( q );
+
+    p = path( "doc" );
+    f = CreateFileA( p, GENERIC_READ | GENERIC_WRITE, SHARE, NULL, CREATE_NEW, FILE_FLAG_DELETE_ON_CLOSE, NULL );
+    h = CreateFileA( p, GENERIC_READ, SHARE, NULL, OPEN_EXISTING, 0, NULL );
+    check( f != INVALID_HANDLE_VALUE && h != INVALID_HANDLE_VALUE, "a delete-on-close file can be opened while it is open" );
+    CloseHandle( f );
+    SetLastError( open_error( p, OPEN_EXISTING ) ); check( GetLastError() == ERROR_ACCESS_DENIED, "after that handle closed: access denied" );
+    CloseHandle( h ); check( gone( p ), "gone with the last handle" );
+}
+
 int main( int argc, char **argv )
 {
     HANDLE f, m; char *view; const char *p, *q; BOOL ret; DWORD attr; char self[MAX_PATH];
@@ -86,6 +139,7 @@ int main( int argc, char **argv )
     CloseHandle( m ); CloseHandle( f ); check( del( p ), "and deleted once it is not in use" );
     p = path( "adir" ); CreateDirectoryA( p, NULL );
     ret = del( p ); check( !ret && GetLastError() == ERROR_ACCESS_DENIED, "a folder is not a file: access denied" ); RemoveDirectoryA( p );
+    pending();
     ret = del( path( "none" ) ); check( !ret && GetLastError() == ERROR_FILE_NOT_FOUND, "no such file" );
     ret = del( "nul" ); attr = GetLastError(); check( !ret && attr == ERROR_INVALID_PARAMETER, "nul is not deleted" );
     printf( "done %d\n", fails );

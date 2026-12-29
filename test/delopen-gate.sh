@@ -5,7 +5,9 @@
 # is only open, and shared for deletion, loses its name at once, and a new file may take it. 64 and 32-bit. What was
 # refused or deleted before still is: sharing, read-only, images, folders, an AF_UNIX socket's file (8565).
 #   WINE=/opt/wine-sg/bin/wine test/delopen-gate.sh
-# Mutants: SG_MUTANT_DELETE_ON_CLOSE, SG_MUTANT_DELETE_NOT_POSIX (kernelbase/file.c), SG_MUTANT_DISPOSITION_NO_SOCKET (server/fd.c)
+# 8977: with a byte-range lock in it too; a name whose deletion is pending (the disposition, delete-on-close) does not open.
+# Mutants: SG_MUTANT_POSIX_DELETE_WAITS_FOR_LOCKS, SG_MUTANT_DELETE_PENDING_OPENS, SG_MUTANT_DELETE_PENDING_ANY_LINK (server/fd.c; 8977),
+#          SG_MUTANT_DELETE_ON_CLOSE, SG_MUTANT_DELETE_NOT_POSIX (kernelbase/file.c), SG_MUTANT_DISPOSITION_NO_SOCKET (server/fd.c)
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"
