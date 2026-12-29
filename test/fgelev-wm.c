@@ -70,6 +70,7 @@ int main( int argc, char **argv )
         else if (e.type == ClientMessage && e.xclient.message_type == atom( "_NET_ACTIVE_WINDOW" ))
         {
             Window w = e.xclient.window;
+            if (w == DefaultRootWindow( d )) continue;   /* the compositor knows no such window */
             printf( "ACTIVE %lu\n", w );
             XRaiseWindow( d, w );
             focus( w );
