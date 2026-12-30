@@ -2,8 +2,8 @@
 . "$(dirname "$0")/scratch-home.sh"
 # Toasts with a text box, and a Windows program's toasts posted as files (patches/sg/7916).
 #
-# 1. A text box in a toast (<input type="text">), in the toast drawn by Wine: a click in it gives the
-#    toast the keyboard, what is typed is drawn and goes to the program with the activation
+# 1. A text box in a toast (<input type="text">), in the toast drawn by Wine: a click in it (down and up in
+#    the same box, and not in the toast's first half second on screen) gives the toast the keyboard, what is typed is drawn and goes to the program with the activation
 #    (IToastActivatedEventArgs2.UserInput, a ValueSet of strings by input id); Enter is the button beside
 #    the box. A toast without a box: an empty set.
 # 2. The session's toast host (rundll32 windows.ui.dll,SgLinuxNotifications): a toast it was handed with
@@ -22,7 +22,9 @@
 #   here in its gate form, whose bridge is that sg-9pfs, not root's installed one) and /dev/fuse: without
 #   them its rows are skipped and said so.
 #   Mutants (dlls/windows.ui/toast.c): SG_MUTANT_TOAST_NO_INPUTS, SG_MUTANT_TOAST_NO_INPUT_FOCUS,
-#   SG_MUTANT_TOAST_FILES_NO_EVENTS, SG_MUTANT_TOAST_FILES_FROM_HOST
+#   SG_MUTANT_TOAST_FILES_NO_EVENTS, SG_MUTANT_TOAST_FILES_FROM_HOST, SG_MUTANT_TOAST_NO_INPUT_GUARD,
+#   SG_MUTANT_TOAST_INPUT_UP_ONLY; (dlls/windows.ui/sg_notify.c): SG_MUTANT_TOAST_FILES_ANY_DIR,
+#   SG_MUTANT_TOAST_FILES_FOLLOWS
 set -u
 HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 WINE="${WINE:-/opt/wine-sg/bin/wine}"; WS=$(sg_wineserver)
@@ -106,24 +108,49 @@ cat > "$T/in.xml" <<'EOF'
 <toast launch="open"><visual><binding template="ToastGeneric"><text>Message from Ann</text><text>Lunch?</text></binding></visual><actions><input id="reply" type="text" placeHolderContent="Type a reply"/><action content="Send" arguments="action=send&amp;to=ann" hint-inputId="reply"/><action content="Later" arguments="later"/></actions></toast>
 EOF
 cat > "$T/plain.xml" <<'EOF'
-<toast launch="open"><visual><binding template="ToastGeneric"><text>Plain</text><text>No box here</text></binding></visual><actions><action content="Fine" arguments="fine"/></actions></toast>
+<toast launch="open" scenario="reminder"><visual><binding template="ToastGeneric"><text>Plain</text><text>No box here</text></binding></visual><actions><action content="Fine" arguments="fine"/></actions></toast>
 EOF
 
+# (the toasts that are clicked and typed into stay until they are answered, scenario="reminder": a toast is on
+# screen for 7 s, and on a busy machine the probe that finds where it is can take longer than that)
+sed 's/<toast launch="open">/<toast launch="open" scenario="reminder">/' "$T/in.xml" > "$T/long.xml"
 # --- 1. a text box in a toast drawn in the program
-post a -- SG.Gate.Toast "$(d "$T/in.xml")" 30
+post a -- SG.Gate.Toast "$(d "$T/long.xml")" 30
 is "show=00000000 drawn=1" "$(line1 a)" "a toast with a text box is shown (drawn in the program)"
 R1=$(rect)
 click_box; xdotool type --delay 40 'see you at 5'; sleep 0.5; xdotool key Return
 is "activated args=action=send&to=ann inputs=1 reply=see you at 5" "$(result a)" "a click in the box, typing, Enter: the button beside the box, with what was typed (UserInput, by the input's id)"
-post b -- SG.Gate.Toast "$(d "$T/in.xml")" 30
+post b -- SG.Gate.Toast "$(d "$T/long.xml")" 30
 click_box; xdotool type --delay 40 'not nowx'; xdotool key BackSpace; sleep 0.5; click_button 2 2
 is "activated args=later inputs=1 reply=not now" "$(result b)" "typed, a character taken back, then the other button: its arguments, and what was typed"
-post c -- SG.Gate.Toast "$(d "$T/in.xml")" 30
+post c -- SG.Gate.Toast "$(d "$T/long.xml")" 30
 click_button 1 2
 is "activated args=action=send&to=ann inputs=1 reply=" "$(result c)" "a button with nothing typed: the input is there, empty"
 post e -- SG.Gate.Toast "$(d "$T/plain.xml")" 30
 set -- $(rect); [ $# = 4 ] && click_at $(($1 + $3 / 2)) $(($2 + $4 - 32))
 is "activated args=fine inputs=0 reply=(none)" "$(result e)" "a toast without a text box: UserInput is an empty set"
+# a toast comes unasked: a click that was meant for what was under it must not give it the keyboard
+post u SG_TOAST_INPUT_GUARD_MS=20000 -- SG.Gate.Toast "$(d "$T/long.xml")" 30
+click_box; xdotool type --delay 40 'a password'; sleep 0.3; xdotool key Return; sleep 0.5; click_button 1 2
+is "activated args=action=send&to=ann inputs=1 reply=" "$(result u)" "a click in a text box in the toast's first moments (here made long) does not give it the keyboard: nothing typed after it, Enter included, reaches the toast"
+post w -- SG.Gate.Toast "$(d "$T/long.xml")" 30
+set -- $(rect)
+if [ $# = 4 ]; then
+    xdotool mousemove $(($1 + $3 / 2)) $(($2 + 60)); sleep 0.3; xdotool mousedown 1; sleep 0.2
+    xdotool mousemove $(($1 + $3 / 2)) $(($2 + $4 - 71)); sleep 0.2; xdotool mouseup 1; sleep 0.4
+    xdotool type --delay 40 'dragged in'; sleep 0.3; xdotool key Return; sleep 0.5
+fi
+click_button 2 2
+is "activated args=later inputs=1 reply=" "$(result w)" "a click that went down elsewhere and came up in a text box does not give it the keyboard either (and does not activate the toast)"
+post v -- SG.Gate.Toast "$(d "$T/long.xml")" 30
+set -- $(rect)
+if [ $# = 4 ]; then
+    xdotool mousemove $(($1 + $3 / 2)) $(($2 + $4 - 71)); sleep 0.3; xdotool mousedown 1; sleep 0.2
+    xdotool mousemove $(($1 + $3 / 2)) $(($2 + 60)); sleep 0.2; xdotool mouseup 1; sleep 0.4
+    xdotool type --delay 40 'dragged out'; sleep 0.3; xdotool key Return; sleep 0.5
+fi
+click_button 2 2
+is "activated args=later inputs=1 reply=" "$(result v)" "...nor one that went down in a text box and came up elsewhere"
 set -- $R1; set -- "$@" $(V "$WS" -w 2>/dev/null; post f -- SG.Gate.Toast "$(d "$T/plain.xml")" 30; rect)
 [ $# = 8 ] && [ "$4" -gt "$8" ] && pass "the box has its row: the toast with one is taller ($4 against $8)" || fail "heights: $*"
 set -- $(rect); [ $# = 4 ] && click_at $(($1 + $3 - 24)) $(($2 + 20)); result f > /dev/null
@@ -134,7 +161,7 @@ V timeout -s KILL 400 "$WINE" rundll32.exe windows.ui.dll,SgLinuxNotifications <
 exec 3<> "$T/in"
 n=0; while ! grep -q READY "$T/hostout" 2>/dev/null && [ $n -lt 120 ]; do sleep 0.5; n=$((n + 1)); done
 grep -q READY "$T/hostout" && pass "the toast host starts" || fail "no READY from the host"
-printf 'SHOW 5\tSG.LinuxApp.org.gate.Mail\tGate Mail\t%s\n' "$(tr -d '\n' < "$T/in.xml")" >&3
+printf 'SHOW 5\tSG.LinuxApp.org.gate.Mail\tGate Mail\t%s\n' "$(tr -d '\n' < "$T/long.xml")" >&3
 n=0; while [ -z "$(rect)" ] && [ $n -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
 click_box; xdotool type --delay 40 'from the host'; sleep 0.5; xdotool key Return; sleep 1.5
 is "INPUT 5${TAB}reply${TAB}from the host|ACT 5${TAB}action=send&to=ann" "$(tr -d '\r' < "$T/hostout" | grep -e '^INPUT' -e '^ACT' | tr '\n' '|' | sed 's/|$//')" "the host: what was typed (INPUT), then the action (ACT)"
@@ -200,6 +227,7 @@ EOF
     FIRST=$(grep "^post${TAB}" "$T/sink" | tail -2 | head -1 | cut -f3); L=$(sinkline)
     [ "$(posts)" = "$((n0 + 2))" ] && [ "$(f 6)" = Plain ] && grep -q "^close${TAB}.*${TAB}$FIRST${TAB}replaced" "$T/sink" && pass "a second toast with the first's tag: posted as its replacement (the server closes the first as replaced)" || fail "tag replacement: posts $n0 -> $(posts), last '$(f 6)', $(grep -c "replaced" "$T/sink") replaced"
     printf 'action\t%s\t%s\ta0\n' "$KEY" "$(f 3)" >&9
+    [ -n "${VT_DEBUG:-}" ] && { cat "$T/r.out"; grep -e "sg_files" -e "raise_event" -e "notifier_Show" -e err: "$T/r.err" | cut -c1-200 | head -30; tail -4 "$T/sink" | cut -c1-120; }
     is "activated args=fine inputs=0 reply=(none)" "$(result r)" "...and what comes back for the second is the second's"
 
     # without the variable, and with files that are not there: as before
@@ -210,6 +238,28 @@ EOF
     post o "SG_WINE_TOAST_FILES=$T/nowhere" -- Gate.Mail.App "$(d "$T/plain.xml")" 30
     is "show=00000000 drawn=1" "$(line1 o)" "asked to, and no notification files there: drawn in the program"
     set -- $(rect); [ $# = 4 ] && click_at $(($1 + $3 - 24)) $(($2 + 20)); result o > /dev/null
+
+    # two instances of one program post at the same moment: each gets its own ID (from the open it committed
+    # through), so what the host sends back for one reaches that one
+    sed 's/Message from Ann/Instance one/; s/action=send&amp;to=ann/one/' "$T/in.xml" > "$T/one.xml"
+    sed 's/Message from Ann/Instance two/; s/action=send&amp;to=ann/two/' "$T/in.xml" > "$T/two.xml"
+    V env "SG_WINE_TOAST_FILES=$T/m" timeout -s KILL 90 "$WINE" "$(d "$T/probe.exe")" post Gate.Mail.App "$(d "$T/one.xml")" 30 2>/dev/null > "$T/i1.out" &
+    V env "SG_WINE_TOAST_FILES=$T/m" timeout -s KILL 90 "$WINE" "$(d "$T/probe.exe")" post Gate.Mail.App "$(d "$T/two.xml")" 30 2>/dev/null > "$T/i2.out" &
+    n=0; while { ! grep -q '^show=' "$T/i1.out" 2>/dev/null || ! grep -q '^show=' "$T/i2.out" 2>/dev/null; } && [ $n -lt 120 ]; do sleep 0.25; n=$((n + 1)); done
+    I1=$(grep "^post${TAB}.*${TAB}Instance one${TAB}" "$T/sink" | tail -1 | cut -f3); I2=$(grep "^post${TAB}.*${TAB}Instance two${TAB}" "$T/sink" | tail -1 | cut -f3)
+    printf 'action\t%s\t%s\ta0\n' "$KEY" "$I2" >&9; sleep 1; printf 'action\t%s\t%s\ta0\n' "$KEY" "$I1" >&9
+    is "activated args=one inputs=0 reply=(none)|activated args=two inputs=0 reply=(none)" "$(result i1)|$(result i2)" "two instances of one program posting at once: each is answered for its own toast"
+
+    # where the files are is not the program's to say: the directory form outside a gate's harness is not
+    # honoured, and nothing is written through a link planted where a file of the server's should be
+    n0=$(posts)
+    post x "SG_WINE_TOAST_FILES=$T/m" SG_GATE_HOME= -- Gate.Mail.App "$(d "$T/plain.xml")" 30
+    is "show=00000000 drawn=1 $n0" "$(line1 x) $(posts)" "a directory named in SG_WINE_TOAST_FILES outside a gate's harness is not used: drawn in the program, nothing posted"
+    set -- $(rect); [ $# = 4 ] && click_at $(($1 + $3 - 24)) $(($2 + 20)); result x > /dev/null
+    mkdir -p "$T/fake/post"; : > "$T/fake/new"; : > "$T/fake/event"; echo untouched > "$T/victim"; ln -s "$T/victim" "$T/fake/ctl"
+    post y "SG_WINE_TOAST_FILES=$T/fake" -- Gate.Mail.App "$(d "$T/plain.xml")" 30
+    is "show=00000000 drawn=1|untouched|" "$(line1 y)|$(cat "$T/victim")|$(ls "$T/fake/post" | tr '\n' ' ')" "a directory with a link planted as its ctl, and no files of a server: nothing is written through the link, no file is created, the toast is drawn in the program"
+    set -- $(rect); [ $# = 4 ] && click_at $(($1 + $3 - 24)) $(($2 + 20)); result y > /dev/null
 
     # the toast host never posts what it is handed (it would be handed it again)
     exec 3>&-; sleep 1; kill "$HP" 2>/dev/null; HP=''
