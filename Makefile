@@ -1376,7 +1376,7 @@ test-alttabquick:
 	WINE=$(PREFIX)/bin/wine test/alttabquick-gate.sh
 
 .PHONY: test-fmtname test-raise test-noact test-repic test-fglinux test-adminlinux test-adminlinuxsay test-linespacing test-ampersand
-.PHONY: test-viewowner test-viewredirect test-viewcapture test-viewserver test-viewclip test-viewdefender test-viewuserns
+.PHONY: test-viewowner test-viewredirect test-viewcapture test-viewserver test-viewclip test-viewdefender test-viewuserns test-viewtoast
 # per-process views (group "views", experimental): file owners asked of the server (7910); the loader's redirect
 # inside a user namespace (7911); who may capture (7912); Wine enters its view, Linux programs and the server
 # leave it (7913); the clipboard file server (7914). They need sg-ns (SG_NS or on PATH) and skip without it,
@@ -1395,6 +1395,9 @@ test-viewserver:
 
 test-viewclip:
 	WINE=$(PREFIX)/bin/wine test/viewclip-gate.sh
+
+test-viewtoast:
+	WINE=$(PREFIX)/bin/wine test/viewtoast-gate.sh
 
 test-viewdefender:
 	WINE=$(PREFIX)/bin/wine test/viewdefender-gate.sh
