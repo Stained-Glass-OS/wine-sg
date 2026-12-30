@@ -101,7 +101,9 @@ line1() { sed -n 1p "$T/$1.out" | tr -d '\r'; }
 rect() { probe rects | sed -n 's/^toast //p' | head -1; }
 # click_box / click_button N of M: in a toast with one text box and one row of buttons (96 dpi: pad 16, button 32, gap 8, box 30)
 click_at() { xdotool mousemove "$1" "$2"; sleep 0.3; xdotool click 1; sleep 0.5; }
-click_box() { set -- $(rect); [ $# = 4 ] || return 1; click_at $(($1 + $3 / 2)) $(($2 + $4 - 71)); }
+# (a box takes no click in the toast's first half second on screen: wait that out, as a person's click would
+# come; the probe that finds the toast can be quicker than that on an idle machine)
+click_box() { sleep 0.6; set -- $(rect); [ $# = 4 ] || return 1; click_at $(($1 + $3 / 2)) $(($2 + $4 - 71)); }
 click_button() { i=$1 m=$2; set -- $(rect); [ $# = 4 ] || return 1; click_at $(($1 + (2 * i - 1) * $3 / (2 * m))) $(($2 + $4 - 32)); }
 
 cat > "$T/in.xml" <<'EOF'
@@ -143,7 +145,7 @@ fi
 click_button 2 2
 is "activated args=later inputs=1 reply=" "$(result w)" "a click that went down elsewhere and came up in a text box does not give it the keyboard either (and does not activate the toast)"
 post v -- SG.Gate.Toast "$(d "$T/long.xml")" 30
-set -- $(rect)
+sleep 0.6; set -- $(rect)
 if [ $# = 4 ]; then
     xdotool mousemove $(($1 + $3 / 2)) $(($2 + $4 - 71)); sleep 0.3; xdotool mousedown 1; sleep 0.2
     xdotool mousemove $(($1 + $3 / 2)) $(($2 + 60)); sleep 0.2; xdotool mouseup 1; sleep 0.4
@@ -165,6 +167,7 @@ printf 'SHOW 5\tSG.LinuxApp.org.gate.Mail\tGate Mail\t%s\n' "$(tr -d '\n' < "$T/
 n=0; while [ -z "$(rect)" ] && [ $n -lt 20 ]; do sleep 0.5; n=$((n + 1)); done
 click_box; xdotool type --delay 40 'from the host'; sleep 0.5; xdotool key Return; sleep 1.5
 is "INPUT 5${TAB}reply${TAB}from the host|ACT 5${TAB}action=send&to=ann" "$(tr -d '\r' < "$T/hostout" | grep -e '^INPUT' -e '^ACT' | tr '\n' '|' | sed 's/|$//')" "the host: what was typed (INPUT), then the action (ACT)"
+grep -q '^ACT' "$T/hostout" || echo "  (the host's toast: '$(rect)'; the host said: $(tr -d '\r' < "$T/hostout" | tr '\n' '|' | cut -c1-300))"
 
 # --- 3. posted as files
 if [ "$FILES" = 0 ]; then
